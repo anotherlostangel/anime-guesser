@@ -1,0 +1,15 @@
+{
+  "videosDir": "./public/videos",
+  "framesDir": "./public/frames",
+  "framesPerVideo": 20,
+  "minPercent": 0.0,
+  "maxPercent": 1.0,
+  "jitterPercent": 0.10,
+  "maxWidth": 1920,
+  "maxHeight": 1080,
+  "outputFormat": "webp",
+  "quality": 80,
+  "questionsTarget": 0,
+  "concurrency": 2,
+  "titlesFile": "./titles.config.json"
+}

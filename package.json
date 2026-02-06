@@ -1,0 +1,33 @@
+{
+  "name": "anime-frame-guesser",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --strictPort",
+    "build": "vite build",
+    "preview": "vite preview",
+    "titles": "tsx scripts/init_titles.ts",
+    "collect:m3u8": "python scripts/link_collector/collector.py --headless --workers 3",
+    "collect+extract": "npm run collect:m3u8 && npm run extract:frames",
+    "links:from-csv": "python scripts/link_collector/build_links_from_csv.py --headless",
+    "links:from-json": "python scripts/link_collector/build_links_from_json.py --headless",
+    "extract:frames": "python scripts/link_collector/extract_frames.py --headless --workers 2",
+    "download:m3u8": "python scripts/link_collector/download_m3u8.py",
+    "build:dataset": "tsx scripts/build_dataset_from_frames.ts",
+    "extract": "npm run titles && npm run extract:frames && npm run build:dataset"
+  },
+  "dependencies": {
+    "react": "^18.2.0",
+    "react-dom": "^18.2.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.10",
+    "@types/react": "^18.2.66",
+    "@types/react-dom": "^18.2.22",
+    "@vitejs/plugin-react": "^4.2.1",
+    "typescript": "^5.5.4",
+    "vite": "^5.4.0",
+    "tsx": "^4.10.5"
+  }
+}
