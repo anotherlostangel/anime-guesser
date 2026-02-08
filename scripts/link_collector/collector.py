@@ -1200,12 +1200,25 @@ def _read_text(url: str, timeout: int = 12) -> str:
         return resp.read().decode("utf-8", "ignore")
 
 
-def _download_to_file(url: str, path: Path, timeout: int = 20) -> None:
+def _download_to_file(
+    url: str, path: Path, timeout: int = 20, retries: int = 10, delay_sec: float = 0.3
+) -> None:
     headers = {"User-Agent": "Mozilla/5.0"}
-    req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        with path.open("wb") as f:
-            shutil.copyfileobj(resp, f)
+    last_exc = None
+    for attempt in range(retries + 1):
+        try:
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                with path.open("wb") as f:
+                    shutil.copyfileobj(resp, f)
+            return
+        except Exception as exc:
+            last_exc = exc
+            if attempt >= retries:
+                break
+            time.sleep(delay_sec)
+    if last_exc:
+        raise last_exc
 
 
 def run_cmd(cmd: List[str], label: str) -> str:
