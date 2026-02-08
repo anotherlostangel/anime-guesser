@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "titles": "tsx scripts/init_titles.ts",
     "collect:m3u8": "python scripts/link_collector/collector.py --headless --workers 3",
-    "collect+extract": "npm run collect:m3u8 && npm run extract:frames",
+    "collect+extract": "npm run collect:m3u8",
     "links:from-csv": "python scripts/link_collector/build_links_from_csv.py --headless",
     "links:from-json": "python scripts/link_collector/build_links_from_json.py --headless",
     "extract:frames": "python scripts/link_collector/extract_frames.py --headless --workers 2",

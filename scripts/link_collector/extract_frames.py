@@ -10,6 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import List, Optional, Tuple
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 
 def find_repo_root(start: Path) -> Path:
@@ -181,6 +182,40 @@ def derive_basename(url: str) -> str:
     return "video"
 
 
+def normalize_season_url(url: str) -> Optional[str]:
+    try:
+        parsed = urlparse(url)
+    except Exception:
+        return None
+    if not parsed.scheme or not parsed.netloc:
+        return None
+    query_pairs = [
+        (k, v)
+        for k, v in parse_qsl(parsed.query, keep_blank_values=True)
+        if k not in {"episode", "start_from"}
+    ]
+    normalized_query = urlencode(query_pairs, doseq=True)
+    normalized = parsed._replace(query=normalized_query, fragment="")
+    return urlunparse(normalized)
+
+
+def season_group_key(result: dict) -> str:
+    serial_id = result.get("kodik_serial_id")
+    if isinstance(serial_id, str) and serial_id.strip():
+        return f"serial:{serial_id.strip()}"
+
+    for key in ("input_url", "url"):
+        value = result.get(key)
+        if not isinstance(value, str) or not value or value.startswith("data:"):
+            continue
+        normalized = normalize_season_url(value)
+        if normalized:
+            return f"url:{normalized}"
+
+    title = sanitize_title(result.get("title") or "unknown").lower()
+    return f"title:{title}"
+
+
 def parse_return_file(path: Path) -> List[dict]:
     if not path.exists():
         return []
@@ -272,27 +307,62 @@ def pick_evenly_spaced(count: int, total: int) -> List[int]:
                 break
     return sorted(uniq)
 
-def pick_random_spread(count: int, total: int) -> List[int]:
+def _nearest_free_index(target: int, used: set, total: int) -> Optional[int]:
+    if target not in used:
+        return target
+    for offset in range(1, total):
+        left = target - offset
+        right = target + offset
+        if left >= 0 and left not in used:
+            return left
+        if right < total and right not in used:
+            return right
+    return None
+
+
+def pick_evenly_spaced_with_jitter(
+    count: int, total: int, jitter: float = 0.25
+) -> List[int]:
     if count <= 0 or total <= 0:
         return []
     if total <= count:
         return list(range(total))
     if count == 1:
-        return [random.randrange(total)]
+        return [total // 2]
 
+    step = (total - 1) / (count - 1)
+    jitter_range = max(0.0, float(jitter)) * step
+    used: set = set()
     indices: List[int] = []
+
     for i in range(count):
-        start = int((i * total) / count)
-        end = int(((i + 1) * total) / count) - 1
-        if end < start:
-            end = start
-        indices.append(random.randint(start, end))
-    return sorted(set(indices))
+        base = i * step
+        pos = base + (random.uniform(-jitter_range, jitter_range) if jitter_range else 0.0)
+        if pos < 0:
+            pos = 0.0
+        if pos > total - 1:
+            pos = total - 1
+        idx = int(round(pos))
+        nearest = _nearest_free_index(idx, used, total)
+        if nearest is None:
+            break
+        used.add(nearest)
+        indices.append(nearest)
+
+    if len(indices) < count:
+        for idx in range(total):
+            if idx not in used:
+                used.add(idx)
+                indices.append(idx)
+            if len(indices) >= count:
+                break
+
+    return sorted(indices)
 
 
-def pick_indices(count: int, total: int, random_single: bool) -> List[int]:
-    if random_single:
-        return pick_random_spread(count, total)
+def pick_indices(count: int, total: int, use_jitter: bool, jitter: float = 0.25) -> List[int]:
+    if use_jitter:
+        return pick_evenly_spaced_with_jitter(count, total, jitter=jitter)
     return pick_evenly_spaced(count, total)
 
 
@@ -335,7 +405,8 @@ def download_segments(
     out_dir: Path,
     base_name: str,
     count: int,
-    random_single: bool = False,
+    use_jitter: bool = True,
+    jitter: float = 0.25,
 ) -> Tuple[Optional[Path], Optional[Path], List[Path], Optional[str], int]:
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -399,9 +470,9 @@ def download_segments(
     total = len(segs)
     if total >= 3:
         usable_total = total - 2
-        indices = [i + 1 for i in pick_indices(count, usable_total, random_single)]
+        indices = [i + 1 for i in pick_indices(count, usable_total, use_jitter, jitter)]
     else:
-        indices = pick_indices(count, total, random_single)
+        indices = pick_indices(count, total, use_jitter, jitter)
 
     seg_dir = out_dir / f"{base_name}_segments"
     seg_dir.mkdir(parents=True, exist_ok=True)
@@ -460,7 +531,13 @@ def main() -> None:
         "--segment-cap",
         type=int,
         default=300,
-        help="Max total segments across episodes (frames are taken per episode)",
+        help="Max total segments per season (frames are taken per episode)",
+    )
+    parser.add_argument(
+        "--segment-jitter",
+        type=float,
+        default=0.25,
+        help="Jitter factor for evenly spaced segment selection",
     )
     parser.add_argument(
         "--workers",
@@ -486,7 +563,8 @@ def main() -> None:
     args = parser.parse_args()
     delete_after = not args.keep_video
     max_frames_per_episode = max(1, int(args.sample_count))
-    segment_cap = max(1, int(args.segment_cap))
+    season_segment_cap = max(1, int(args.segment_cap))
+    args.segment_jitter = max(0.0, float(args.segment_jitter))
 
     repo_root = find_repo_root(Path(__file__).resolve().parent)
     config = load_config(repo_root)
@@ -522,46 +600,68 @@ def main() -> None:
     max_height = int(config.get("maxHeight", 1080))
     quality = int(config.get("quality", 80))
 
-    total_episodes = len(results)
+    season_buckets = {}
+    season_labels = {}
+    for result in results:
+        group_key = season_group_key(result)
+        if group_key not in season_buckets:
+            season_buckets[group_key] = []
+            season_labels[group_key] = sanitize_title(result.get("title") or "unknown")
+        season_buckets[group_key].append(result)
+
+    total_seasons = len(season_buckets)
     episodes: List[Tuple[dict, int]] = []
-    if total_episodes > segment_cap:
-        indices = pick_evenly_spaced(segment_cap, total_episodes)
-        for idx in indices:
-            episodes.append((results[idx], 1))
-        print(
-            f"[i] Episodes: {total_episodes}, cap={segment_cap}. "
-            f"Selecting {len(episodes)} episodes (1 segment each)."
-        )
-    else:
-        computed_base = segment_cap // total_episodes
+    print(f"[i] Seasons: {total_seasons}, cap={season_segment_cap} segments per season.")
+
+    for season_idx, (season_key, season_results) in enumerate(
+        season_buckets.items(), start=1
+    ):
+        season_total_episodes = len(season_results)
+        if season_total_episodes <= 0:
+            continue
+        season_label = season_labels.get(season_key, f"season_{season_idx}")
+
+        if season_total_episodes > season_segment_cap:
+            indices = pick_evenly_spaced(season_segment_cap, season_total_episodes)
+            for idx in indices:
+                episodes.append((season_results[idx], 1))
+            print(
+                f"[i] Season {season_idx}/{total_seasons}: {season_label}. "
+                f"Episodes: {season_total_episodes}, selecting {len(indices)} evenly "
+                f"(1 segment each)."
+            )
+            continue
+
+        computed_base = season_segment_cap // season_total_episodes
         if computed_base >= max_frames_per_episode:
             base = max_frames_per_episode
             remainder = 0
         else:
             base = max(1, computed_base)
-            remainder = segment_cap - base * total_episodes
+            remainder = season_segment_cap - base * season_total_episodes
             if base + 1 > max_frames_per_episode:
                 remainder = 0
 
         extras = (
-            set(pick_evenly_spaced(remainder, total_episodes))
+            set(pick_evenly_spaced(remainder, season_total_episodes))
             if remainder > 0
             else set()
         )
 
-        for idx, result in enumerate(results):
+        for idx, result in enumerate(season_results):
             count = base + 1 if idx in extras else base
             episodes.append((result, count))
 
         if remainder > 0:
             print(
-                f"[i] Episodes: {total_episodes}, cap={segment_cap}. "
-                f"Segments per episode: {base} (+1 for {remainder})."
+                f"[i] Season {season_idx}/{total_seasons}: {season_label}. "
+                f"Episodes: {season_total_episodes}, segments per episode: {base} "
+                f"(+1 for {remainder})."
             )
         else:
             print(
-                f"[i] Episodes: {total_episodes}, cap={segment_cap}. "
-                f"Segments per episode: {base}."
+                f"[i] Season {season_idx}/{total_seasons}: {season_label}. "
+                f"Episodes: {season_total_episodes}, segments per episode: {base}."
             )
 
     seen = set()
@@ -609,7 +709,12 @@ def main() -> None:
                 f"url={url} attempt={attempt}/{len(candidates)}"
             )
             seg_dir, init_path, segments, reason, failed = download_segments(
-                url, seg_root, base_name, per_episode, random_single=True
+                url,
+                seg_root,
+                base_name,
+                per_episode,
+                use_jitter=True,
+                jitter=args.segment_jitter,
             )
             if seg_dir and segments:
                 chosen_url = url

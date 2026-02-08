@@ -28,9 +28,9 @@ npm run dev
 
 1) Подготовьте список тайтлов. По умолчанию CSV берётся из `public/Anixart_Bookmarks_*.csv`, JSON — из `public/aqoshy_animes.json`. Свой путь можно указать через `--csv` или `--json` (пример: `npm run links:from-csv -- --csv "<path>"`).
 2) `npm run links:from-csv` или `npm run links:from-json` — собирает ссылки в `scripts/link_collector/links`.
-3) `npm run collect:m3u8` — собирает m3u8 в `scripts/link_collector/return`.
-4) `npm run extract:frames` — скачивает сегменты и сохраняет кадры в `public/frames`.
-5) `npm run build:dataset` — генерирует `public/data/anime.json` и `public/data/questions.json`.
+3) `npm run collect:m3u8` — собирает m3u8 и сразу скачивает сегменты/сохраняет кадры в `public/frames`.
+   Если нужны только ссылки: `npm run collect:m3u8 -- --collect-only`.
+4) `npm run build:dataset` — генерирует `public/data/anime.json` и `public/data/questions.json`.
 
 Можно одним шагом: `npm run extract` (запускает `titles`, `extract:frames`, `build:dataset`).
 
@@ -72,9 +72,9 @@ npm run preview
 - `npm run titles` — заполнить `titles.config.json`
 - `npm run links:from-csv` — собрать список ссылок (Shikimori/Animelib) из CSV
 - `npm run links:from-json` — собрать список ссылок (Shikimori/Animelib) из JSON
-- `npm run collect:m3u8` — собрать ссылки на m3u8 из `scripts/link_collector/links` в `scripts/link_collector/return`
-- `npm run collect+extract` — собрать m3u8 и сразу извлечь кадры
-- `npm run extract:frames` — извлечь кадры
+- `npm run collect:m3u8` — собрать m3u8 и сразу извлечь кадры (сохранение в `public/frames`)
+- `npm run collect+extract` — то же, что и `collect:m3u8`
+- `npm run extract:frames` — извлечь кадры из `scripts/link_collector/return`
 - `npm run download:m3u8 -- "<m3u8_url>" --out "<file.mp4>"` — скачать и сшить mp4 по манифесту
 - `npm run build:dataset` — собрать датасет
 - `npm run extract` — полный цикл

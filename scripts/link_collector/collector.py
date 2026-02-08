@@ -4,9 +4,10 @@ import base64
 import json
 import re
 import time
+import random
 import html as html_lib
 from pathlib import Path
-from typing import List, Set, Optional, Tuple
+from typing import Callable, List, Set, Optional, Tuple
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 import threading
@@ -26,6 +27,9 @@ from selenium.webdriver.common.action_chains import ActionChains
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.common.exceptions import TimeoutException, WebDriverException
+
+
+OUTPUT_LOCK = threading.Lock()
 
 
 def make_driver(headless: bool) -> webdriver.Chrome:
@@ -159,8 +163,7 @@ def maybe_mark_episode_progress(args, result: dict) -> None:
         return
     if getattr(args, "no_resume", False):
         return
-    has_m3u8 = bool(result.get("preferred_m3u8") or (result.get("m3u8") or []))
-    if not has_m3u8:
+    if not is_episode_done(args, result):
         return
     key_url = result.get("url") or result.get("input_url")
     if not key_url:
@@ -199,6 +202,27 @@ def save_progress(path: Path, progress: dict) -> None:
             "titles": sorted(progress.get("titles") or []),
             "episodes": sorted(progress.get("episodes") or []),
         }
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def load_extract_progress(path: Path) -> set:
+    if not path.exists():
+        return set()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, list):
+            return set(str(x) for x in data)
+    except Exception:
+        pass
+    return set()
+
+
+def save_extract_progress(path: Path, items: set) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = sorted(items)
         path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     except Exception:
         pass
@@ -1037,6 +1061,23 @@ def resolve_output_path(path_str: str, base_dir: Path, repo_root: Optional[Path]
     return base_dir / path
 
 
+def resolve_repo_path(repo_root: Path, value: str) -> Path:
+    path = Path(value)
+    return path if path.is_absolute() else repo_root / path
+
+
+def load_dataset_config(repo_root: Path) -> dict:
+    config_path = repo_root / "dataset.config.json"
+    if not config_path.exists():
+        return {}
+    try:
+        raw = config_path.read_text(encoding="utf-8")
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
 def find_repo_root(start: Path) -> Path:
     for candidate in [start, *start.parents]:
         if (candidate / "package.json").exists() or (candidate / ".git").exists():
@@ -1046,7 +1087,8 @@ def find_repo_root(start: Path) -> Path:
 
 def load_links(path: Path) -> List[str]:
     try:
-        text = path.read_text(encoding="utf-8", errors="ignore")
+        # utf-8-sig strips BOM so the first URL doesn't get a hidden prefix
+        text = path.read_text(encoding="utf-8-sig", errors="ignore")
     except Exception:
         return []
     urls: List[str] = []
@@ -1063,10 +1105,11 @@ def append_result(path: Path, result: dict) -> None:
     if not isinstance(result, dict) or "timestamp" not in result:
         return
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as f:
-        f.write("=== RESULT ===\n")
-        f.write(json.dumps(result, ensure_ascii=False))
-        f.write("\n\n")
+    with OUTPUT_LOCK:
+        with path.open("a", encoding="utf-8") as f:
+            f.write("=== RESULT ===\n")
+            f.write(json.dumps(result, ensure_ascii=False))
+            f.write("\n\n")
 
 
 def parse_quality(value: str) -> Optional[int]:
@@ -1104,6 +1147,21 @@ def prefer_quality_m3u8(links: List[str], target: int) -> Tuple[List[str], Optio
     if preferred != links[0]:
         links = [preferred] + [u for u in links if u != preferred]
     return links, preferred
+
+
+def build_m3u8_candidates(result: dict) -> List[str]:
+    urls: List[str] = []
+    preferred = result.get("preferred_m3u8")
+    if preferred:
+        urls.append(preferred)
+    for item in result.get("m3u8") or []:
+        if item and item not in urls:
+            urls.append(item)
+    if urls:
+        fallback = replace_quality_last_segment(urls[0], target=360, from_q=720)
+        if fallback and fallback not in urls:
+            urls.append(fallback)
+    return urls
 
 
 def sanitize_title(title: str) -> str:
@@ -1148,6 +1206,105 @@ def _download_to_file(url: str, path: Path, timeout: int = 20) -> None:
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         with path.open("wb") as f:
             shutil.copyfileobj(resp, f)
+
+
+def run_cmd(cmd: List[str], label: str) -> str:
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0:
+        stderr = (proc.stderr or "").strip()
+        raise RuntimeError(f"{label} failed:\n{stderr}")
+    return (proc.stdout or "").strip()
+
+
+def ensure_ffmpeg() -> None:
+    try:
+        run_cmd(["ffmpeg", "-version"], "ffmpeg")
+        run_cmd(["ffprobe", "-version"], "ffprobe")
+    except Exception as exc:
+        raise RuntimeError(
+            "ffmpeg/ffprobe not found. Install them and ensure they are in PATH."
+        ) from exc
+
+
+def get_duration_seconds(video_path: Path) -> float:
+    out = run_cmd(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+            str(video_path),
+        ],
+        "ffprobe",
+    )
+    try:
+        value = float(out.strip())
+    except Exception as exc:
+        raise RuntimeError(f"Invalid duration for {video_path}") from exc
+    if value <= 0:
+        raise RuntimeError(f"Invalid duration for {video_path}")
+    return value
+
+
+def extract_frame(
+    video_path: Path,
+    output_path: Path,
+    timestamp: float,
+    max_width: int,
+    max_height: int,
+    quality: int,
+) -> None:
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    scale_filter = (
+        f"scale='min(iw,{max_width})':'min(ih,{max_height})'"
+        ":force_original_aspect_ratio=decrease"
+    )
+
+    def run_with_ts(ts: float) -> None:
+        run_cmd(
+            [
+                "ffmpeg",
+                "-y",
+                "-loglevel",
+                "error",
+                "-i",
+                str(video_path),
+                "-ss",
+                f"{ts:.3f}",
+                "-frames:v",
+                "1",
+                "-vf",
+                scale_filter,
+                "-c:v",
+                "libwebp",
+                "-q:v",
+                str(quality),
+                str(output_path),
+            ],
+            "ffmpeg extract",
+        )
+
+    try:
+        run_with_ts(timestamp)
+    except Exception:
+        if timestamp <= 0.0:
+            raise
+        run_with_ts(0.0)
+
+
+def build_segment_input(segment_path: Path, init_path: Optional[Path]) -> Tuple[Path, bool]:
+    if init_path and init_path.exists():
+        tmp_path = segment_path.parent / f"__tmp_{segment_path.name}"
+        with tmp_path.open("wb") as out:
+            with init_path.open("rb") as f:
+                shutil.copyfileobj(f, out)
+            with segment_path.open("rb") as f:
+                shutil.copyfileobj(f, out)
+        return tmp_path, True
+    return segment_path, False
 
 
 def download_hls(
@@ -1255,6 +1412,347 @@ def download_hls(
         return False, None, "error"
 
 
+def _nearest_free_index(target: int, used: set, total: int) -> Optional[int]:
+    if target not in used:
+        return target
+    for offset in range(1, total):
+        left = target - offset
+        right = target + offset
+        if left >= 0 and left not in used:
+            return left
+        if right < total and right not in used:
+            return right
+    return None
+
+
+def pick_evenly_spaced_with_jitter(
+    count: int, total: int, jitter: float = 0.25
+) -> List[int]:
+    if count <= 0 or total <= 0:
+        return []
+    if total <= count:
+        return list(range(total))
+    if count == 1:
+        return [total // 2]
+
+    step = (total - 1) / (count - 1)
+    jitter_range = max(0.0, float(jitter)) * step
+    used: set = set()
+    indices: List[int] = []
+
+    for i in range(count):
+        base = i * step
+        pos = base + (random.uniform(-jitter_range, jitter_range) if jitter_range else 0.0)
+        if pos < 0:
+            pos = 0.0
+        if pos > total - 1:
+            pos = total - 1
+        idx = int(round(pos))
+        nearest = _nearest_free_index(idx, used, total)
+        if nearest is None:
+            break
+        used.add(nearest)
+        indices.append(nearest)
+
+    if len(indices) < count:
+        for idx in range(total):
+            if idx not in used:
+                used.add(idx)
+                indices.append(idx)
+            if len(indices) >= count:
+                break
+
+    return sorted(indices)
+
+
+def pick_indices(count: int, total: int, use_jitter: bool, jitter: float = 0.25) -> List[int]:
+    if use_jitter:
+        return pick_evenly_spaced_with_jitter(count, total, jitter=jitter)
+    return pick_evenly_spaced(count, total)
+
+
+def download_segments(
+    m3u8_url: str,
+    out_dir: Path,
+    base_name: str,
+    count: int,
+    use_jitter: bool = True,
+    jitter: float = 0.25,
+) -> Tuple[Optional[Path], Optional[Path], List[Path], Optional[str], int]:
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        text = _read_text(m3u8_url)
+    except Exception:
+        return None, None, [], "playlist_read_failed", 0
+
+    # master playlist
+    if "#EXT-X-STREAM-INF" in text:
+        lines = [l.strip() for l in text.splitlines() if l.strip()]
+        variants = []
+        for i, line in enumerate(lines):
+            if line.startswith("#EXT-X-STREAM-INF"):
+                attrs = line.split(":", 1)[1] if ":" in line else ""
+                res = re.search(r"RESOLUTION=(\d+)x(\d+)", attrs)
+                height = int(res.group(2)) if res else None
+                uri = None
+                for j in range(i + 1, len(lines)):
+                    if not lines[j].startswith("#"):
+                        uri = lines[j]
+                        break
+                if uri:
+                    variants.append((height, uri))
+        chosen = None
+        for h, uri in variants:
+            if h == 720:
+                chosen = uri
+                break
+        if not chosen and variants:
+            chosen = variants[0][1]
+        if chosen:
+            m3u8_url = urljoin(m3u8_url, chosen)
+            try:
+                text = _read_text(m3u8_url)
+            except Exception:
+                return None, None, [], "playlist_read_failed", 0
+
+    segs: List[str] = []
+    init_seg: Optional[str] = None
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if line.startswith("#EXT-X-MAP"):
+            m = re.search(r'URI="([^"]+)"', line)
+            if m:
+                init_seg = urljoin(m3u8_url, m.group(1))
+            continue
+        if line.startswith("#"):
+            continue
+        segs.append(urljoin(m3u8_url, line))
+
+    if not segs:
+        return None, None, [], "no_segments", 0
+
+    total = len(segs)
+    if total >= 3:
+        usable_total = total - 2
+        indices = [i + 1 for i in pick_indices(count, usable_total, use_jitter, jitter)]
+    else:
+        indices = pick_indices(count, total, use_jitter, jitter)
+
+    seg_dir = out_dir / f"{base_name}_segments"
+    seg_dir.mkdir(parents=True, exist_ok=True)
+
+    init_path = None
+    if init_seg:
+        init_path = seg_dir / "init"
+        try:
+            _download_to_file(init_seg, init_path)
+        except Exception:
+            init_path = None
+
+    downloaded: List[Path] = []
+    failed = 0
+    for pos, idx in enumerate(indices, start=1):
+        seg_url = segs[idx]
+        ext = Path(urlparse(seg_url).path).suffix or ".bin"
+        seg_path = seg_dir / f"seg_{pos:05d}{ext}"
+        try:
+            _download_to_file(seg_url, seg_path)
+            downloaded.append(seg_path)
+        except Exception:
+            failed += 1
+            continue
+
+    if not downloaded:
+        return seg_dir, init_path, downloaded, "segments_download_failed", failed
+    if failed > 0:
+        return seg_dir, init_path, downloaded, "segments_partial_failed", failed
+    return seg_dir, init_path, downloaded, None, 0
+
+
+def extract_job_key(result: dict, base_name: str, title: str) -> str:
+    m3u8 = result.get("preferred_m3u8") or (result.get("m3u8") or [None])[0]
+    return f"{title}||{base_name}||{m3u8 or ''}"
+
+
+def maybe_extract_frames(
+    result: dict,
+    args,
+    repo_root: Path,
+    sample_count: Optional[int],
+) -> None:
+    if not getattr(args, "extract_frames", False):
+        return
+    if not isinstance(result, dict):
+        return
+
+    count = int(sample_count if sample_count is not None else getattr(args, "sample_count", 0))
+    result["download_sample_count"] = count
+
+    if count <= 0:
+        result["frames_skipped"] = True
+        return
+
+    candidates = build_m3u8_candidates(result)
+    if not candidates:
+        result["frames_error"] = "no_m3u8"
+        return
+
+    title = sanitize_title(result.get("title") or "unknown")
+    base_name = derive_basename(result.get("url") or candidates[0])
+    job_key = extract_job_key(result, base_name, title)
+
+    progress_state = getattr(args, "extract_progress_state", None)
+    progress_lock = getattr(args, "extract_progress_lock", None)
+    already_done = False
+    if progress_state is not None and progress_lock:
+        with progress_lock:
+            already_done = job_key in progress_state
+    elif progress_state is not None:
+        already_done = job_key in progress_state
+
+    if already_done and not getattr(args, "force", False):
+        result["frames_skipped"] = True
+        frames_dir = getattr(args, "frames_dir", repo_root / "public" / "frames")
+        result["frames_dir"] = str(frames_dir / title)
+        return
+
+    seg_root = getattr(args, "videos_dir", repo_root / "public" / "videos") / title
+    seg_dir = None
+    init_path = None
+    segments: List[Path] = []
+    reason = None
+    failed = 0
+    chosen_url = None
+
+    log = getattr(args, "extract_log", None)
+    for attempt, url in enumerate(candidates, start=1):
+        if log:
+            log(
+                f"START {title} {base_name} segments={count} "
+                f"url={url} attempt={attempt}/{len(candidates)}"
+            )
+        seg_dir, init_path, segments, reason, failed = download_segments(
+            url,
+            seg_root,
+            base_name,
+            count,
+            use_jitter=True,
+            jitter=getattr(args, "segment_jitter", 0.25),
+        )
+        if seg_dir and segments:
+            chosen_url = url
+            break
+        if log:
+            log(
+                f"FAIL {title} {base_name} url={url} "
+                f"reason={reason or 'download_failed'}"
+            )
+
+    if not seg_dir or not segments:
+        result["downloaded"] = False
+        result["download_error"] = reason or "download_failed"
+        result["frames_error"] = "segments_download_failed"
+        return
+
+    if reason and log:
+        log(
+            f"PARTIAL {title} {base_name} reason={reason} "
+            f"failed={failed} downloaded={len(segments)}"
+        )
+
+    if chosen_url and chosen_url != candidates[0] and log:
+        log(f"FALLBACK {title} {base_name} url={chosen_url}")
+
+    result["downloaded"] = True
+    result["download_path"] = str(seg_dir)
+    result["download_method"] = "segments"
+    result["downloaded_count"] = len(segments)
+    result["frames_url"] = chosen_url or candidates[0]
+    if reason:
+        result["download_error"] = reason
+
+    segments = sorted(segments)
+    if not segments:
+        result["frames_error"] = "no_usable_segments"
+        if not getattr(args, "keep_video", False):
+            try:
+                shutil.rmtree(seg_dir)
+            except Exception:
+                pass
+        return
+
+    frame_dir = getattr(args, "frames_dir", repo_root / "public" / "frames") / title
+    saved_count = 0
+    try:
+        for i, segment_path in enumerate(segments, start=1):
+            frame_index = str(i).zfill(4)
+            output_name = f"{base_name}__{frame_index}.webp"
+            frame_path = frame_dir / output_name
+            if frame_path.exists() and not getattr(args, "force", False):
+                saved_count += 1
+                continue
+
+            temp_input, is_tmp = build_segment_input(segment_path, init_path)
+            try:
+                try:
+                    duration = get_duration_seconds(temp_input)
+                    if duration <= 0.2:
+                        timestamp = 0.0
+                    else:
+                        timestamp = random.uniform(duration * 0.05, duration * 0.95)
+                except Exception:
+                    timestamp = 0.0
+                extract_frame(
+                    temp_input,
+                    frame_path,
+                    timestamp,
+                    getattr(args, "max_width", 1920),
+                    getattr(args, "max_height", 1080),
+                    getattr(args, "frame_quality", 80),
+                )
+                saved_count += 1
+            except Exception as exc:
+                if log:
+                    log(
+                        f"FRAME_FAIL {title} {base_name} "
+                        f"segment={segment_path.name} error={repr(exc)}"
+                    )
+            finally:
+                if is_tmp:
+                    try:
+                        temp_input.unlink()
+                    except Exception:
+                        pass
+    finally:
+        if not getattr(args, "keep_video", False):
+            try:
+                shutil.rmtree(seg_dir)
+                parent_dir = seg_dir.parent
+                if parent_dir.exists() and parent_dir.is_dir():
+                    if not any(parent_dir.iterdir()):
+                        parent_dir.rmdir()
+            except Exception:
+                pass
+
+    result["frames_saved"] = saved_count
+    result["frames_dir"] = str(frame_dir)
+    if saved_count == 0:
+        result["frames_error"] = "no_frames_saved"
+    elif log:
+        log(
+            f"DONE {title} {base_name} frames={saved_count} "
+            f"downloaded={len(segments)}"
+        )
+
+    if saved_count > 0:
+        progress_path = getattr(args, "extract_progress_path", None)
+        if progress_state is not None and progress_path and progress_lock:
+            with progress_lock:
+                progress_state.add(job_key)
+                save_extract_progress(progress_path, progress_state)
 def process_loaded_page(
     driver: webdriver.Chrome,
     args,
@@ -1288,6 +1786,11 @@ def process_loaded_page(
         "download_error": None,
         "download_sample_count": None,
         "downloaded_count": None,
+        "frames_saved": 0,
+        "frames_dir": None,
+        "frames_error": None,
+        "frames_skipped": False,
+        "frames_url": None,
     }
 
     try:
@@ -1499,7 +2002,6 @@ def process_loaded_page(
             result["download_error"] = "download_failed"
             print("[-] Download failed.")
 
-    maybe_mark_episode_progress(args, result)
     return result
 
 
@@ -1509,6 +2011,7 @@ def process_url(
     base_dir: Path,
     repo_root: Path,
     default_title: Optional[str] = None,
+    extract_sample_count: Optional[int] = None,
 ) -> dict:
     try:
         url = normalize_url(raw_url)
@@ -1536,6 +2039,11 @@ def process_url(
             "download_error": None,
             "download_sample_count": None,
             "downloaded_count": None,
+            "frames_saved": 0,
+            "frames_dir": None,
+            "frames_error": None,
+            "frames_skipped": False,
+            "frames_url": None,
         }
 
     # Intentionally avoid console hints here to keep output clean.
@@ -1543,6 +2051,7 @@ def process_url(
     for attempt in range(2):
         driver = make_driver(headless=args.headless)
         driver.set_page_load_timeout(args.page_load_timeout)
+        result = None
         try:
             if attempt > 0:
                 print("[i] Повторная попытка загрузки...")
@@ -1559,12 +2068,15 @@ def process_url(
                 main_handle,
                 default_title,
             )
-            if "retry_pending" in (result.get("warnings") or []):
-                # retry once
-                continue
-            return result
         finally:
             cleanup_driver(driver)
+        if not result:
+            continue
+        if "retry_pending" in (result.get("warnings") or []):
+            # retry once
+            continue
+        maybe_extract_frames(result, args, repo_root, extract_sample_count)
+        return result
     return {
         "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
         "input_url": raw_url,
@@ -1588,6 +2100,11 @@ def process_url(
         "download_error": None,
         "download_sample_count": None,
         "downloaded_count": None,
+        "frames_saved": 0,
+        "frames_dir": None,
+        "frames_error": None,
+        "frames_skipped": False,
+        "frames_url": None,
     }
 
 
@@ -1927,6 +2444,37 @@ def pick_evenly_spaced(count: int, total: int) -> List[int]:
     return sorted(uniq)
 
 
+def compute_episode_extract_counts(
+    total_episodes: int, segment_cap: int, max_frames_per_episode: int
+) -> List[int]:
+    if total_episodes <= 0:
+        return []
+    segment_cap = max(1, int(segment_cap))
+    max_frames_per_episode = max(1, int(max_frames_per_episode))
+
+    if total_episodes > segment_cap:
+        indices = pick_evenly_spaced(segment_cap, total_episodes)
+        counts = [0 for _ in range(total_episodes)]
+        for idx in indices:
+            counts[idx] = 1
+        return counts
+
+    computed_base = segment_cap // total_episodes
+    if computed_base >= max_frames_per_episode:
+        base = max_frames_per_episode
+        remainder = 0
+    else:
+        base = max(1, computed_base)
+        remainder = segment_cap - base * total_episodes
+        if base + 1 > max_frames_per_episode:
+            remainder = 0
+
+    extras = (
+        set(pick_evenly_spaced(remainder, total_episodes)) if remainder > 0 else set()
+    )
+    return [base + 1 if idx in extras else base for idx in range(total_episodes)]
+
+
 def build_episode_url(base_url: str, episode_id: str) -> str:
     parsed = urlparse(base_url)
     qs = parse_qs(parsed.query)
@@ -1944,6 +2492,7 @@ def process_all_episodes(
     repo_root: Path,
     title_map: dict,
     episodes_done: Optional[set] = None,
+    result_sink: Optional[Callable[[dict], None]] = None,
 ) -> List[dict]:
     try:
         url = normalize_url(raw_url)
@@ -1972,6 +2521,11 @@ def process_all_episodes(
                 "download_error": None,
                 "download_sample_count": None,
                 "downloaded_count": None,
+                "frames_saved": 0,
+                "frames_dir": None,
+                "frames_error": None,
+                "frames_skipped": False,
+                "frames_url": None,
             }
         ]
 
@@ -2108,6 +2662,14 @@ def process_all_episodes(
             else:
                 print(f"[i] Эпизодов: {total_episodes}")
 
+            extract_counts = None
+            if getattr(args, "extract_frames", False):
+                extract_counts = compute_episode_extract_counts(
+                    total_episodes,
+                    getattr(args, "segment_cap", 300),
+                    getattr(args, "sample_count", 20),
+                )
+
             default_title = series_title or mapped_title
             workers = max(1, int(getattr(args, "workers", 1)))
             if workers == 1 or len(episode_urls) == 1:
@@ -2132,7 +2694,13 @@ def process_all_episodes(
                         result["episode"] = episode_token
                     if kodik_meta:
                         result.update(kodik_meta)
+                    per_episode = (
+                        extract_counts[idx - 1] if extract_counts else getattr(args, "sample_count", 0)
+                    )
+                    maybe_extract_frames(result, args, repo_root, per_episode)
                     results.append(result)
+                    if result_sink:
+                        result_sink(result)
             else:
                 print(f"[i] Запускаю обработку эпизодов в {workers} потока(ов).")
                 with ThreadPoolExecutor(max_workers=workers) as executor:
@@ -2144,6 +2712,7 @@ def process_all_episodes(
                             base_dir,
                             repo_root,
                             default_title,
+                            (extract_counts[idx - 1] if extract_counts else getattr(args, "sample_count", 0)),
                         ): idx
                         for idx, episode_url in enumerate(episode_urls, start=1)
                     }
@@ -2176,12 +2745,19 @@ def process_all_episodes(
                                 "download_error": None,
                                 "download_sample_count": None,
                                 "downloaded_count": None,
+                                "frames_saved": 0,
+                                "frames_dir": None,
+                                "frames_error": None,
+                                "frames_skipped": False,
+                                "frames_url": None,
                             }
+                        if kodik_meta and isinstance(res, dict):
+                            res.update(kodik_meta)
+                        if result_sink:
+                            result_sink(res)
                         ordered.append((idx, res))
 
                     for _, res in sorted(ordered, key=lambda item: item[0]):
-                        if kodik_meta and isinstance(res, dict):
-                            res.update(kodik_meta)
                         results.append(res)
         else:
             result = process_loaded_page(
@@ -2199,7 +2775,10 @@ def process_all_episodes(
                 result["episode"] = episode_token
             if kodik_meta:
                 result.update(kodik_meta)
+            maybe_extract_frames(result, args, repo_root, getattr(args, "sample_count", 0))
             results.append(result)
+            if result_sink:
+                result_sink(result)
     finally:
         cleanup_driver(driver)
 
@@ -2236,6 +2815,15 @@ def _has_m3u8(result: dict) -> bool:
         return True
     m3u8s = result.get("m3u8") or []
     return len(m3u8s) > 0
+
+
+def is_episode_done(args, result: dict) -> bool:
+    if getattr(args, "extract_frames", False):
+        if result.get("frames_skipped"):
+            return True
+        saved = result.get("frames_saved")
+        return isinstance(saved, int) and saved > 0
+    return _has_m3u8(result)
 
 
 def fill_missing_with_neighbors(results: List[dict]) -> List[dict]:
@@ -2373,7 +2961,54 @@ def main():
         action="store_true",
         help="Cap episodes by Shikimori episode count (off by default)",
     )
+    parser.add_argument(
+        "--collect-only",
+        action="store_true",
+        help="Only collect m3u8 links (skip downloading/extracting frames)",
+    )
+    parser.add_argument(
+        "--sample-count",
+        type=int,
+        default=20,
+        help="Max frames per episode (segments to sample)",
+    )
+    parser.add_argument(
+        "--segment-cap",
+        type=int,
+        default=300,
+        help="Max total segments per season (frames are taken per episode)",
+    )
+    parser.add_argument(
+        "--segment-jitter",
+        type=float,
+        default=0.25,
+        help="Jitter factor for evenly spaced segment selection",
+    )
+    parser.add_argument(
+        "--keep-video",
+        action="store_true",
+        help="Keep downloaded segments after frame extraction",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Overwrite existing frames and ignore extract progress",
+    )
+    parser.add_argument(
+        "--extract-log-file",
+        default="extract.log",
+        help="Extract log file path (relative to this script dir by default)",
+    )
+    parser.add_argument(
+        "--extract-progress-file",
+        default="extract.progress.json",
+        help="Extract progress file path (relative to this script dir by default)",
+    )
     args = parser.parse_args()
+    args.extract_frames = not args.collect_only
+    args.sample_count = max(1, int(args.sample_count))
+    args.segment_cap = max(1, int(args.segment_cap))
+    args.segment_jitter = max(0.0, float(args.segment_jitter))
     args.download = False
 
     base_dir = Path(__file__).resolve().parent
@@ -2391,6 +3026,42 @@ def main():
     args.progress_state = progress_done
     args.progress_lock = progress_lock
 
+    if args.extract_frames:
+        try:
+            ensure_ffmpeg()
+        except RuntimeError as exc:
+            print(f"[!] {exc}")
+            return
+        config = load_dataset_config(repo_root)
+        args.frames_dir = resolve_repo_path(repo_root, config.get("framesDir", "./public/frames"))
+        args.videos_dir = resolve_repo_path(repo_root, config.get("videosDir", "./public/videos"))
+        args.max_width = int(config.get("maxWidth", 1920))
+        args.max_height = int(config.get("maxHeight", 1080))
+        args.frame_quality = int(config.get("quality", 80))
+        output_format = str(config.get("outputFormat", "webp")).lower()
+        if output_format != "webp":
+            print("[!] outputFormat is not webp. Using webp anyway.")
+        extract_log_path = resolve_output_path(args.extract_log_file, base_dir, repo_root)
+        extract_log_lock = threading.Lock()
+
+        def extract_log(message: str) -> None:
+            ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            line = f"[{ts}] {message}\n"
+            with extract_log_lock:
+                extract_log_path.parent.mkdir(parents=True, exist_ok=True)
+                with extract_log_path.open("a", encoding="utf-8") as f:
+                    f.write(line)
+
+        args.extract_log = extract_log
+        extract_progress_path = resolve_output_path(args.extract_progress_file, base_dir, repo_root)
+        args.extract_progress_path = extract_progress_path
+        args.extract_progress_state = (
+            load_extract_progress(extract_progress_path) if not args.no_resume else set()
+        )
+        args.extract_progress_lock = threading.Lock()
+    else:
+        args.extract_log = None
+
     tamper_text = None
     if args.tamper_script:
         tamper_path = resolve_input_path(args.tamper_script, base_dir)
@@ -2407,6 +3078,19 @@ def main():
             log_path.parent.mkdir(parents=True, exist_ok=True)
             with log_path.open("a", encoding="utf-8") as f:
                 f.write(line)
+
+    def emit_result(res: dict) -> None:
+        if not isinstance(res, dict):
+            return
+        append_result(output_path, res)
+        if res.get("error"):
+            log(f"RESULT error url={res.get('url') or res.get('input_url')} err={res.get('error')}")
+        elif res.get("m3u8") or res.get("preferred_m3u8"):
+            log(f"RESULT ok url={res.get('url') or res.get('input_url')}")
+        else:
+            log(f"RESULT no_m3u8 url={res.get('url') or res.get('input_url')}")
+        # Persist episode progress incrementally after extraction (if enabled).
+        maybe_mark_episode_progress(args, res)
 
     urls: List[str] = []
     if args.url:
@@ -2444,25 +3128,15 @@ def main():
             repo_root,
             title_map,
             progress_done.get("episodes", set()),
+            result_sink=emit_result,
         )
-        for res in results:
-            append_result(output_path, res)
-            if res.get("error"):
-                log(f"RESULT error url={res.get('url') or res.get('input_url')} err={res.get('error')}")
-            elif res.get("m3u8") or res.get("preferred_m3u8"):
-                log(f"RESULT ok url={res.get('url') or res.get('input_url')}")
-            else:
-                log(f"RESULT no_m3u8 url={res.get('url') or res.get('input_url')}")
-            # Persist episode progress incrementally (already done inside process_loaded_page),
-            # but keep this as a safety net for serial paths.
-            maybe_mark_episode_progress(args, res)
         print(f"[i] Найдено ссылок: {len(results)} -> {output_path}")
         log(f"DONE input={raw_url} results={len(results)} output={output_path}")
         save_title_map(title_map_path, title_map)
-        # Mark completed episodes only when we have m3u8
+        # Mark completed episodes after extraction (or m3u8 if extract disabled).
         episode_done = progress_done.get("episodes", set())
         for res in results:
-            if not _has_m3u8(res):
+            if not is_episode_done(args, res):
                 continue
             key_url = res.get("url") or res.get("input_url")
             if not key_url:
@@ -2473,8 +3147,8 @@ def main():
                 key = key_url
             episode_done.add(key)
         progress_done["episodes"] = episode_done
-        # Mark title done only if every result has m3u8
-        if results and all(_has_m3u8(res) for res in results):
+        # Mark title done only if every result is done.
+        if results and all(is_episode_done(args, res) for res in results):
             progress_done["titles"].add(raw_url)
         save_progress(progress_path, progress_done)
 
