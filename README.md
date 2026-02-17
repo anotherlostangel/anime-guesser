@@ -18,6 +18,8 @@ npm run dev
 - Python 3.x (для `scripts/link_collector`, нужен `selenium`)
 - ffmpeg/ffprobe в PATH (извлечение кадров, `download:m3u8`)
 - Chrome/Chromium (для Selenium‑скриптов)
+  Если браузер не в PATH, задайте полный путь через `CHROME_BIN` (например `/opt/google/chrome/google-chrome`).
+  Если chromedriver не найден, можно указать его через `CHROMEDRIVER` или дать скриптам скачать его автоматически.
 
 
 ## Сборка датасета
@@ -78,4 +80,3 @@ npm run preview
 - `npm run download:m3u8 -- "<m3u8_url>" --out "<file.mp4>"` — скачать и сшить mp4 по манифесту
 - `npm run build:dataset` — собрать датасет
 - `npm run extract` — полный цикл
-

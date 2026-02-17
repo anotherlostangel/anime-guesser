@@ -1,6 +1,18 @@
-# Exclude generated and source frame images from Git history.
+# Exclude frame images from source/build paths and any nested frames dir.
 public/frames/
 dist/frames/
+**/frames/
 
-# Optional generic frames folder at repository root.
-frames/
+# Optional frame archives.
+public/frames.zip
+dist/frames.zip
+
+# Build/dependency artifacts.
+node_modules/
+dist/
+
+# Collector runtime artifacts.
+scripts/link_collector/*.log
+scripts/link_collector/*.progress.json
+scripts/link_collector/return
+scripts/link_collector/__pycache__/

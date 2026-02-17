@@ -27,6 +27,7 @@ from selenium.webdriver.common.action_chains import ActionChains
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.common.exceptions import TimeoutException, WebDriverException
+from chrome_utils import prepare_chrome_service
 
 
 OUTPUT_LOCK = threading.Lock()
@@ -64,7 +65,8 @@ def make_driver(headless: bool) -> webdriver.Chrome:
     # Включаем performance лог (куда Chrome пишет CDP события, включая Network.*)
     options.set_capability("goog:loggingPrefs", {"performance": "ALL"})
 
-    driver = webdriver.Chrome(options=options)
+    service = prepare_chrome_service(options)
+    driver = webdriver.Chrome(service=service, options=options)
     driver._profile_dir = str(profile_dir)
 
     # Включаем Network в CDP (не всегда обязательно, но полезно)
@@ -3168,5 +3170,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
-

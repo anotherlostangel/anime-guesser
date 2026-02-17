@@ -44,7 +44,7 @@ body {
 
 .app {
   min-height: 100vh;
-  padding: 16px 20px 16px;
+  padding: 16px clamp(24px, 6vw, 80px) 16px;
 }
 
 .panel {
@@ -53,7 +53,7 @@ body {
   padding: 40px 36px;
   box-shadow: 0 24px 60px var(--card-shadow);
   border: 2px solid var(--border);
-  width: min(720px, 100%);
+  width: 100%;
   margin: 0 auto;
   animation: fadeIn 0.5s ease both;
 }
@@ -77,8 +77,8 @@ body {
 .btn {
   border: 2px solid var(--border);
   border-radius: var(--radius);
-  padding: 12px 22px;
-  font-size: 16px;
+  padding: 10px 20px;
+  font-size: 15px;
   font-weight: 600;
   letter-spacing: 0.01em;
   cursor: pointer;
@@ -141,36 +141,41 @@ body {
 }
 
 .game {
-  width: min(1700px, 100%);
+  width: 100%;
   margin: 0 auto;
 }
 
 .game__layout {
-  --sidebar-width: 165px;
-  --rail-width: 32px;
-  --side-gap: 16px;
+  --sidebar-width: clamp(140px, 14vw, 200px);
+  --rail-width: clamp(28px, 3.5vw, 40px);
+  --side-gap: clamp(10px, 2vw, 18px);
   --answers-gap: var(--side-gap);
-  --option-height: 72px;
-  --frame-width: min(100%, calc((100vh - 220px) * 16 / 9));
+  --option-height: clamp(64px, 7vh, 86px);
+  --answers-area: clamp(220px, 27vh, 360px);
+  --frame-height: max(
+    0px,
+    calc(100vh - 32px - var(--answers-area) - var(--side-gap))
+  );
+  --frame-max: calc(var(--frame-height) * 16 / 9);
   --option-row: 72px;
   display: grid;
   grid-template-columns:
     var(--sidebar-width)
-    var(--frame-width)
+    minmax(0, 1fr)
     var(--rail-width)
     calc(var(--sidebar-width) - var(--rail-width));
   align-items: start;
   column-gap: var(--side-gap);
   row-gap: 18px;
-  justify-content: center;
+  justify-content: stretch;
 }
 
 .game__main {
   display: grid;
   gap: var(--side-gap);
-  width: var(--frame-width);
-  justify-self: start;
-  justify-items: stretch;
+  width: 100%;
+  justify-self: stretch;
+  justify-items: center;
 }
 
 .game__frame {
@@ -179,12 +184,12 @@ body {
   overflow: hidden;
   box-shadow: 0 28px 60px rgba(0, 0, 0, 0.65);
   border: 2px solid #1f1f1f;
-  aspect-ratio: 16 / 9;
   display: flex;
   align-items: center;
   justify-content: center;
   width: 100%;
-  max-height: calc(100vh - 220px);
+  max-width: min(100%, var(--frame-max));
+  height: var(--frame-height);
 }
 
 .game__frame img {
@@ -200,14 +205,16 @@ body {
   display: grid;
   gap: var(--answers-gap);
   width: 100%;
+  max-width: min(100%, var(--frame-max));
+  height: var(--answers-area);
 }
 
 .btn--reveal {
   width: 100%;
-  padding: 16px 24px;
-  font-size: 18px;
+  padding: 14px 20px;
+  font-size: 16px;
   letter-spacing: 0.02em;
-  height: calc(var(--option-height) * 2 + var(--answers-gap));
+  height: 100%;
 }
 
 .game__sidebar {
@@ -248,7 +255,7 @@ body {
   border-radius: var(--radius);
   background: var(--primary);
   color: var(--ink);
-  font-size: 22px;
+  font-size: 20px;
   font-weight: 700;
   cursor: pointer;
   transition: background 0.2s ease, border-color 0.2s ease, transform 0.2s ease;
@@ -311,8 +318,11 @@ body {
   display: grid;
   gap: var(--answers-gap);
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: 1fr;
   animation: fadeIn 0.4s ease both;
   width: 100%;
+  height: 100%;
 }
 
 .option {
@@ -325,7 +335,7 @@ body {
   align-items: center;
   cursor: pointer;
   text-align: left;
-  height: var(--option-height);
+  height: 100%;
   min-width: 0;
   transition: border-color 0.2s ease, transform 0.2s ease, background 0.2s ease;
 }
@@ -524,6 +534,23 @@ body {
 @media (max-width: 980px) {
   .game__layout {
     grid-template-columns: 1fr;
+    --answers-area: auto;
+    --frame-max: calc((100vh - 200px) * 16 / 9);
+  }
+
+  .game__frame {
+    height: auto;
+    max-height: calc(100vh - 220px);
+    aspect-ratio: 16 / 9;
+  }
+
+  .game__answers {
+    height: auto;
+    max-width: 100%;
+  }
+
+  .options {
+    height: auto;
   }
 
   .game__sidebar .hud {
@@ -540,7 +567,7 @@ body {
   }
 
   .game__next-button {
-    min-height: 48px;
+    min-height: 44px;
   }
 
   .game__spacer-right {

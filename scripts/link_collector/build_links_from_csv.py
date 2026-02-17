@@ -13,6 +13,7 @@ from selenium import webdriver
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
+from chrome_utils import prepare_chrome_service
 
 SHIKI_BASE_DEFAULT = "https://shiki.one"
 ANIMELIB_BASE_DEFAULT = "https://animelib.org/ru"
@@ -33,7 +34,8 @@ def make_driver(headless: bool) -> webdriver.Chrome:
         "AppleWebKit/537.36 (KHTML, like Gecko) "
         "Chrome/121.0.0.0 Safari/537.36"
     )
-    return webdriver.Chrome(options=options)
+    service = prepare_chrome_service(options)
+    return webdriver.Chrome(service=service, options=options)
 
 
 def read_csv_rows(path: Path) -> List[dict]:
@@ -529,4 +531,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-
