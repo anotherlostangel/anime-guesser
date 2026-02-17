@@ -1,0 +1,6 @@
+# Exclude generated and source frame images from Git history.
+public/frames/
+dist/frames/
+
+# Optional generic frames folder at repository root.
+frames/
