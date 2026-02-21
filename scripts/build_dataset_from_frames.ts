@@ -46,73 +46,6 @@ function normalizeKey(value: string): string {
   return value.trim().replace(/\s+/g, " ").toLowerCase();
 }
 
-function tokenize(value: string): string[] {
-  return value
-    .trim()
-    .toLowerCase()
-    .replace(/[_:.,!?"'()\\[\\]{}]/g, " ")
-    .replace(/[–—-]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .split(" ")
-    .filter(Boolean);
-}
-
-function tokenKey(tokens: string[]): string {
-  return tokens.join(" ");
-}
-
-type CanonicalResult = {
-  canonicalByFolder: Map<string, string>;
-  allTokens: Map<string, string[]>;
-};
-
-function buildCanonicalMap(animeDirs: string[]): CanonicalResult {
-  const minTokens = 2;
-  const allTokens = new Map<string, string[]>();
-  const prefixToFolders = new Map<string, string[]>();
-
-  for (const animeKey of animeDirs) {
-    const tokens = tokenize(animeKey);
-    allTokens.set(animeKey, tokens);
-    for (let len = minTokens; len <= tokens.length; len += 1) {
-      const key = tokenKey(tokens.slice(0, len));
-      const list = prefixToFolders.get(key);
-      if (list) {
-        if (!list.includes(animeKey)) list.push(animeKey);
-      } else {
-        prefixToFolders.set(key, [animeKey]);
-      }
-    }
-  }
-
-  const canonicalByFolder = new Map<string, string>();
-  for (const animeKey of animeDirs) {
-    const tokens = allTokens.get(animeKey) ?? tokenize(animeKey);
-    let chosenKey = tokenKey(tokens);
-
-    for (let len = minTokens; len <= tokens.length; len += 1) {
-      const key = tokenKey(tokens.slice(0, len));
-      const group = prefixToFolders.get(key);
-      if (group && group.length > 1) {
-        chosenKey = key;
-        break;
-      }
-    }
-
-    const group = prefixToFolders.get(chosenKey) ?? [animeKey];
-    let best = group[0];
-    for (const candidate of group) {
-      if (candidate.length < best.length) {
-        best = candidate;
-      }
-    }
-    canonicalByFolder.set(animeKey, best);
-  }
-
-  return { canonicalByFolder, allTokens };
-}
-
 function makeAnimeId(slug: string): string {
   return slug;
 }
@@ -152,21 +85,15 @@ async function main() {
     throw new Error("No anime subfolders found in the frames directory.");
   }
 
-  const { canonicalByFolder } = buildCanonicalMap(animeDirs);
-
   const slugSet = new Set<string>();
   const animeList: Anime[] = [];
   const animeByNormTitle = new Map<string, Anime>();
-  const titleByFolder = new Map<string, string>();
 
   for (const animeKey of animeDirs) {
-    const canonicalTitle = canonicalByFolder.get(animeKey) ?? animeKey;
-    titleByFolder.set(animeKey, canonicalTitle);
-
-    const normTitle = normalizeKey(canonicalTitle);
+    // Keep each folder as an independent title: no franchise-level season merge.
+    const titleRu = animeKey.trim();
+    const normTitle = normalizeKey(titleRu);
     if (animeByNormTitle.has(normTitle)) continue;
-
-    const titleRu = canonicalTitle.trim();
     if (!titleRu) {
       throw new Error(
         `Пустое имя папки не поддерживается: "${animeKey}".`
@@ -200,8 +127,7 @@ async function main() {
   }
 
   for (const animeKey of animeDirs) {
-    const canonicalTitle = titleByFolder.get(animeKey) ?? animeKey;
-    const anime = animeByNormTitle.get(normalizeKey(canonicalTitle));
+    const anime = animeByNormTitle.get(normalizeKey(animeKey));
     if (!anime) continue;
 
     const dir = path.join(framesDir, animeKey);

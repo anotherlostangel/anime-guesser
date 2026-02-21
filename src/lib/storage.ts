@@ -1,5 +1,8 @@
-﻿export type SessionSettings = {
+﻿import type { SessionAnswerRecord, SessionResult } from "./session-stats";
+
+export type SessionSettings = {
   sessionLength: number | null;
+  selectedAnimeIds: string[];
 };
 
 export type StoredSession = {
@@ -10,7 +13,11 @@ export type StoredSession = {
   correct: number;
   score: number;
   streak: number;
+  maxStreak: number;
+  totalAnswerMs: number;
+  recentAnswers: SessionAnswerRecord[];
   sessionLength: number | null;
+  selectedAnimeIds: string[];
   questionsCount: number;
 };
 
@@ -18,6 +25,7 @@ const STORAGE_KEYS = {
   settings: "afg.settings",
   session: "afg.session",
   seen: "afg.seen",
+  lastSummary: "afg.lastSummary",
 };
 
 function getStorage(): Storage | null {
@@ -67,6 +75,20 @@ export function clearSession(): void {
   const storage = getStorage();
   if (!storage) return;
   storage.removeItem(STORAGE_KEYS.session);
+}
+
+export function loadLastSummary(): SessionResult | null {
+  return loadJSON<SessionResult>(STORAGE_KEYS.lastSummary);
+}
+
+export function saveLastSummary(summary: SessionResult): void {
+  saveJSON(STORAGE_KEYS.lastSummary, summary);
+}
+
+export function clearLastSummary(): void {
+  const storage = getStorage();
+  if (!storage) return;
+  storage.removeItem(STORAGE_KEYS.lastSummary);
 }
 
 export function loadSeenIds(): string[] {

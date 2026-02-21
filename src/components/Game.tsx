@@ -1,4 +1,4 @@
-﻿import { useEffect, useMemo, useState } from "react";
+﻿import { useEffect, useMemo, useRef, useState } from "react";
 import type { Anime, Question } from "../lib/data";
 import Header from "./Header";
 import OptionButtons from "./OptionButtons";
@@ -8,48 +8,79 @@ import {
   saveSession,
   type StoredSession,
 } from "../lib/storage";
-import { createRng, makeDeck, makeSeed, pickOptions } from "../lib/game";
+import { makeDeck, makeSeed, pickOptions } from "../lib/game";
+import {
+  buildFrameRequestUrl,
+  frameDebugLog,
+  isAbortError,
+  isFrameDebugEnabled,
+  probeFrameNetwork,
+} from "../lib/frame-loader";
+import {
+  applySessionAnswer,
+  computeAccuracyPercent,
+  createSessionStatsState,
+  finalizeSessionStats,
+  type SessionResult,
+  type SessionStatsState,
+} from "../lib/session-stats";
+import { isCorrectAnswerId } from "../lib/answer-check";
 
 type GameProps = {
   anime: Anime[];
   questions: Question[];
   sessionLength: number | null;
+  selectedAnimeIds: string[];
   resumeSession: StoredSession | null;
   onComplete: (result: SessionResult) => void;
-  onMenu: () => void;
+  onExit: (result: SessionResult) => void;
 };
+export type { SessionResult } from "../lib/session-stats";
 
-export type SessionResult = {
-  score: number;
-  streak: number;
-  answered: number;
-  correct: number;
-  accuracy: number;
-  sessionLength: number | null;
-};
+type FrameLoadStatus = "loading" | "ready" | "error";
+
+const MAX_FRAME_AUTO_RETRIES = 1;
+const FRAME_RETRY_DELAY_MS = 220;
 
 export default function Game({
   anime,
   questions,
   sessionLength,
+  selectedAnimeIds,
   resumeSession,
   onComplete,
-  onMenu,
+  onExit,
 }: GameProps) {
   const questionCount = questions.length;
   const [deckSeed, setDeckSeed] = useState<number>(
     resumeSession?.deckSeed ?? makeSeed()
   );
   const [deckPos, setDeckPos] = useState<number>(resumeSession?.deckPos ?? 0);
-  const [score, setScore] = useState<number>(resumeSession?.score ?? 0);
-  const [streak, setStreak] = useState<number>(resumeSession?.streak ?? 0);
-  const [answered, setAnswered] = useState<number>(resumeSession?.answered ?? 0);
-  const [correct, setCorrect] = useState<number>(resumeSession?.correct ?? 0);
+  const [stats, setStats] = useState<SessionStatsState>(() =>
+    createSessionStatsState({
+      score: resumeSession?.score ?? 0,
+      streak: resumeSession?.streak ?? 0,
+      answered: resumeSession?.answered ?? 0,
+      correct: resumeSession?.correct ?? 0,
+      maxStreak: resumeSession?.maxStreak ?? resumeSession?.streak ?? 0,
+      totalAnswerMs: resumeSession?.totalAnswerMs ?? 0,
+      recentAnswers: resumeSession?.recentAnswers ?? [],
+    })
+  );
   const activeSessionLength = resumeSession?.sessionLength ?? sessionLength;
+  const animeIds = useMemo(() => anime.map((item) => item.id), [anime]);
+  const questionAnimeIds = useMemo(
+    () => questions.map((item) => item.correctAnimeId),
+    [questions]
+  );
+  const lastCorrectOptionIndexRef = useRef<number | null>(null);
 
   const deck = useMemo(
-    () => makeDeck(questionCount, deckSeed),
-    [questionCount, deckSeed]
+    () =>
+      makeDeck(questionCount, deckSeed, {
+        getKey: (index) => questionAnimeIds[index] ?? "",
+      }),
+    [questionCount, deckSeed, questionAnimeIds]
   );
 
   useEffect(() => {
@@ -73,17 +104,32 @@ export default function Game({
   const [showOptions, setShowOptions] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [showResult, setShowResult] = useState(false);
+  const [frameStatus, setFrameStatus] = useState<FrameLoadStatus>("loading");
+  const [frameSrc, setFrameSrc] = useState<string | null>(null);
+  const [frameRetryTick, setFrameRetryTick] = useState(0);
+  const [frameError, setFrameError] = useState<string | null>(null);
 
-  const accuracy = answered === 0 ? 0 : Math.round((correct / answered) * 100);
+  const frameContainerRef = useRef<HTMLDivElement | null>(null);
+  const frameLoadSeqRef = useRef(0);
+  const questionShownAtRef = useRef<number>(performance.now());
+  const debugFrames = useMemo(() => isFrameDebugEnabled(), []);
+
+  const score = stats.score;
+  const streak = stats.streak;
+  const answered = stats.answered;
+  const correct = stats.correct;
+  const accuracy = computeAccuracyPercent(correct, answered);
 
   useEffect(() => {
     if (!question) return;
-    const rng = createRng((deckSeed + safeDeckPos + 1) >>> 0);
     const optionIds = pickOptions(
       question.correctAnimeId,
-      anime.map((item) => item.id),
-      rng
+      animeIds,
+      {
+        previousCorrectIndex: lastCorrectOptionIndexRef.current,
+      }
     );
+    lastCorrectOptionIndexRef.current = optionIds.indexOf(question.correctAnimeId);
     const optionItems = optionIds
       .map((id) => animeById.get(id))
       .filter((item): item is Anime => Boolean(item));
@@ -91,7 +137,149 @@ export default function Game({
     setShowOptions(false);
     setSelectedId(null);
     setShowResult(false);
-  }, [question?.id, anime, animeById, deckSeed, safeDeckPos]);
+  }, [question?.id, animeIds, animeById]);
+
+  useEffect(() => {
+    if (!question) return;
+    questionShownAtRef.current = performance.now();
+  }, [question?.id]);
+
+  useEffect(() => {
+    if (!question) return;
+
+    const startedAt = performance.now();
+    const sequenceId = frameLoadSeqRef.current + 1;
+    frameLoadSeqRef.current = sequenceId;
+    let active = true;
+    let retryTimerId: number | null = null;
+    let probeController: AbortController | null = null;
+    let image: HTMLImageElement | null = null;
+
+    setFrameStatus("loading");
+    setFrameSrc(null);
+    setFrameError(null);
+
+    const disposeImage = () => {
+      if (!image) return;
+      image.onload = null;
+      image.onerror = null;
+      image.onabort = null;
+      image.src = "";
+      image = null;
+    };
+
+    const loadWithAttempt = (attempt: number) => {
+      if (!active || frameLoadSeqRef.current !== sequenceId) return;
+      const requestUrl = buildFrameRequestUrl(question.image, attempt);
+      frameDebugLog(debugFrames, "request", {
+        questionId: question.id,
+        requestUrl,
+        sequenceId,
+        attempt,
+      });
+
+      probeController?.abort();
+      probeController = new AbortController();
+      if (debugFrames) {
+        void probeFrameNetwork(requestUrl, probeController.signal)
+          .then((probe) => {
+            if (!active || frameLoadSeqRef.current !== sequenceId) return;
+            frameDebugLog(debugFrames, "network", {
+              questionId: question.id,
+              requestUrl,
+              sequenceId,
+              attempt,
+              ...probe,
+            });
+          })
+          .catch((error) => {
+            if (!active || frameLoadSeqRef.current !== sequenceId) return;
+            if (isAbortError(error)) return;
+            frameDebugLog(debugFrames, "network_error", {
+              questionId: question.id,
+              requestUrl,
+              sequenceId,
+              attempt,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          });
+      }
+
+      disposeImage();
+      image = new Image();
+      image.decoding = "async";
+      image.onload = () => {
+        if (!active || frameLoadSeqRef.current !== sequenceId || !image) return;
+        const elapsedMs = Math.round(performance.now() - startedAt);
+        const container = frameContainerRef.current;
+        setFrameSrc(requestUrl);
+        setFrameStatus("ready");
+        setFrameError(null);
+        frameDebugLog(debugFrames, "onload", {
+          questionId: question.id,
+          requestUrl,
+          sequenceId,
+          attempt,
+          elapsedMs,
+          imageWidth: image.naturalWidth,
+          imageHeight: image.naturalHeight,
+          frameWidth: container?.clientWidth ?? 0,
+          frameHeight: container?.clientHeight ?? 0,
+        });
+      };
+
+      image.onerror = () => {
+        if (!active || frameLoadSeqRef.current !== sequenceId) return;
+        const elapsedMs = Math.round(performance.now() - startedAt);
+        const container = frameContainerRef.current;
+        frameDebugLog(debugFrames, "onerror", {
+          questionId: question.id,
+          requestUrl,
+          sequenceId,
+          attempt,
+          elapsedMs,
+          frameWidth: container?.clientWidth ?? 0,
+          frameHeight: container?.clientHeight ?? 0,
+        });
+        if (attempt < MAX_FRAME_AUTO_RETRIES) {
+          retryTimerId = window.setTimeout(() => {
+            loadWithAttempt(attempt + 1);
+          }, FRAME_RETRY_DELAY_MS);
+          return;
+        }
+        setFrameStatus("error");
+        setFrameSrc(null);
+        setFrameError("Не удалось загрузить кадр.");
+      };
+
+      image.onabort = () => {
+        if (!active || frameLoadSeqRef.current !== sequenceId) return;
+        frameDebugLog(debugFrames, "abort", {
+          questionId: question.id,
+          requestUrl,
+          sequenceId,
+          attempt,
+        });
+      };
+
+      image.src = requestUrl;
+    };
+
+    loadWithAttempt(0);
+
+    return () => {
+      active = false;
+      probeController?.abort();
+      if (retryTimerId !== null) {
+        window.clearTimeout(retryTimerId);
+      }
+      disposeImage();
+      frameDebugLog(debugFrames, "cleanup", {
+        questionId: question.id,
+        sequenceId,
+      });
+    };
+  }, [debugFrames, frameRetryTick, question?.id]);
 
   useEffect(() => {
     saveSession({
@@ -102,7 +290,11 @@ export default function Game({
       correct,
       score,
       streak,
+      maxStreak: stats.maxStreak,
+      totalAnswerMs: stats.totalAnswerMs,
+      recentAnswers: stats.recentAnswers,
       sessionLength: activeSessionLength,
+      selectedAnimeIds,
       questionsCount: questionCount,
     });
   }, [
@@ -112,7 +304,11 @@ export default function Game({
     correct,
     score,
     streak,
+    stats.maxStreak,
+    stats.totalAnswerMs,
+    stats.recentAnswers,
     activeSessionLength,
+    selectedAnimeIds,
     questionCount,
   ]);
 
@@ -137,7 +333,7 @@ export default function Game({
         event.preventDefault();
         if (showResult) {
           handleNext();
-        } else if (!showOptions) {
+        } else if (!showOptions && frameStatus === "ready") {
           setShowOptions(true);
         }
       }
@@ -173,35 +369,40 @@ export default function Game({
     );
   }
 
-  const correctAnime = animeById.get(question.correctAnimeId);
-
   function handleSelect(animeId: string) {
     if (showResult) return;
     setSelectedId(animeId);
     setShowResult(true);
-    const isCorrect = animeId === question.correctAnimeId;
-    if (isCorrect) {
+    if (isCorrectAnswerId(animeId, question.correctAnimeId)) {
       addSeenId(question.id);
     }
 
-    setAnswered((prev) => prev + 1);
-    setCorrect((prev) => prev + (isCorrect ? 1 : 0));
-    setScore((prev) => prev + (isCorrect ? 1 : 0));
-    setStreak((prev) => (isCorrect ? prev + 1 : 0));
+    const elapsedMs = Math.max(
+      0,
+      Math.round(performance.now() - questionShownAtRef.current)
+    );
+    const selectedTitle = animeById.get(animeId)?.titleRu ?? animeId;
+    const correctTitle =
+      animeById.get(question.correctAnimeId)?.titleRu ?? question.correctAnimeId;
+
+    setStats((prev) =>
+      applySessionAnswer(prev, {
+        questionId: question.id,
+        correctAnimeId: question.correctAnimeId,
+        correctTitle,
+        selectedAnimeId: animeId,
+        selectedTitle,
+        elapsedMs,
+      })
+    );
   }
 
   function handleNext() {
     if (!showResult) return;
-    const nextAnswered = answered;
-    if (activeSessionLength && nextAnswered >= activeSessionLength) {
-      onComplete({
-        score,
-        streak,
-        answered: nextAnswered,
-        correct,
-        accuracy,
-        sessionLength: activeSessionLength,
-      });
+    if (activeSessionLength && answered >= activeSessionLength) {
+      onComplete(
+        finalizeSessionStats(stats, activeSessionLength, "completed")
+      );
       return;
     }
 
@@ -211,6 +412,14 @@ export default function Game({
     } else {
       setDeckPos(safeDeckPos + 1);
     }
+  }
+
+  function handleRetryFrame() {
+    setFrameRetryTick((prev) => prev + 1);
+  }
+
+  function handleExitSession() {
+    onExit(finalizeSessionStats(stats, activeSessionLength, "exit"));
   }
 
   return (
@@ -226,15 +435,30 @@ export default function Game({
           <button
             type="button"
             className="btn btn--ghost game__exit"
-            onClick={onMenu}
+            onClick={handleExitSession}
           >
             Выйти
           </button>
         </aside>
 
         <div className="game__main">
-          <div className="game__frame" aria-live="polite">
-            <img src={question.image} alt="Кадр из аниме" loading="eager" />
+          <div className="game__frame" aria-live="polite" ref={frameContainerRef}>
+            {frameStatus === "ready" && frameSrc ? (
+              <img src={frameSrc} alt="Кадр из аниме" loading="eager" />
+            ) : null}
+            {frameStatus === "loading" && (
+              <div className="game__frame-loader" role="status">
+                Загрузка кадра…
+              </div>
+            )}
+            {frameStatus === "error" && (
+              <div className="game__frame-error" role="status">
+                <p>{frameError ?? "Не удалось загрузить кадр."}</p>
+                <button type="button" className="btn" onClick={handleRetryFrame}>
+                  Повторить
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="game__answers">
@@ -243,8 +467,9 @@ export default function Game({
                 type="button"
                 className="btn btn--primary btn--reveal"
                 onClick={() => setShowOptions(true)}
+                disabled={frameStatus !== "ready"}
               >
-                Показать варианты
+                {frameStatus === "loading" ? "Загрузка кадра…" : "Показать варианты"}
               </button>
             )}
 
