@@ -6,8 +6,8 @@ import Menu from "./components/Menu";
 import Multiplayer from "./components/Multiplayer";
 import Results from "./components/Results";
 import RoutePlaceholder from "./components/RoutePlaceholder";
+import AvatarImage from "./components/AvatarImage";
 import { logoutSession, restoreAuthSession, type AuthSession } from "./lib/auth";
-import { getAvatarPath } from "./lib/avatars";
 import { loadDataset, type Dataset } from "./lib/data";
 import {
   leaveCurrentLobby,
@@ -291,11 +291,9 @@ export default function App() {
             Home
           </button>
           <div className="account__main">
-            <img
+            <AvatarImage
               className="account__avatar"
-              src={getAvatarPath(authSession.user.avatarId)}
-              alt=""
-              loading="lazy"
+              avatarId={authSession.user.avatarId}
             />
             <div className="account__meta">
               <strong>{authSession.user.login ?? authSession.user.nickname}</strong>

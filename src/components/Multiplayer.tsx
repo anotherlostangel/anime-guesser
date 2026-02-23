@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AuthUser } from "../lib/auth";
-import { getAvatarPath } from "../lib/avatars";
 import type { Anime } from "../lib/data";
 import Header from "./Header";
+import AvatarImage from "./AvatarImage";
 import {
   type ActionResult,
   buildInvitePath,
@@ -415,11 +415,9 @@ export default function Multiplayer({
           Home
         </button>
         <div className="account__main">
-          <img
+          <AvatarImage
             className="account__avatar"
-            src={getAvatarPath(user.avatarId)}
-            alt=""
-            loading="lazy"
+            avatarId={user.avatarId}
           />
           <div className="account__meta">
             <strong>{displayLogin(user)}</strong>
@@ -936,7 +934,7 @@ function LobbyView({
             {inviteCandidates.slice(0, 12).map((profile) => (
               <div key={profile.userId} className="multiplayer__search-row">
                 <div className="multiplayer__search-user">
-                  <img src={getAvatarPath(profile.avatarId)} alt="" loading="lazy" />
+                  <AvatarImage avatarId={profile.avatarId} />
                   <span>{displayLogin(profile)}</span>
                 </div>
                 <button
@@ -991,7 +989,7 @@ function PlayerRow({
   return (
     <div className="multiplayer__player-row">
       <div className="multiplayer__player-main">
-        <img src={getAvatarPath(player.avatarId)} alt="" loading="lazy" />
+        <AvatarImage avatarId={player.avatarId} />
         <div>
           <div className="multiplayer__player-name">
             {displayLogin(player)}
@@ -1201,11 +1199,9 @@ function GameView({
               Home
             </button>
             <div className="multiplayer-game__account-main">
-              <img
+              <AvatarImage
                 className="multiplayer-game__account-avatar"
-                src={getAvatarPath(user.avatarId)}
-                alt=""
-                loading="lazy"
+                avatarId={user.avatarId}
               />
               <div className="multiplayer-game__account-meta">
                 <strong>{displayLogin(user)}</strong>
@@ -1256,7 +1252,7 @@ function FinishedView({
         {sortedPlayers.map((player, index) => (
           <div key={player.userId} className="multiplayer__leaderboard-row">
             <span>#{index + 1}</span>
-            <img src={getAvatarPath(player.avatarId)} alt="" loading="lazy" />
+            <AvatarImage avatarId={player.avatarId} />
             <span>{displayLogin(player)}</span>
             <span>{player.score} pts</span>
           </div>
@@ -1329,11 +1325,10 @@ function VotesPreview({ voters }: VotesPreviewProps) {
           );
         }
         return (
-          <img
+          <AvatarImage
             key={player.userId}
-            src={getAvatarPath(player.avatarId)}
+            avatarId={player.avatarId}
             alt={displayLogin(player)}
-            loading="lazy"
           />
         );
       })}

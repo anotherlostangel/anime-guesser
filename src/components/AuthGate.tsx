@@ -7,7 +7,8 @@ import {
   suggestAvatarForLogin,
   type AuthSession,
 } from "../lib/auth";
-import { AVATAR_IDS, getAvatarPath } from "../lib/avatars";
+import { AVATAR_IDS } from "../lib/avatars";
+import AvatarImage from "./AvatarImage";
 
 type AuthMode = "guest" | "login" | "register";
 
@@ -274,7 +275,7 @@ function AvatarGrid({ selectedAvatarId, onSelect, label }: AvatarGridProps) {
             onClick={() => onSelect(avatarId)}
             aria-label={`Select avatar ${avatarId}`}
           >
-            <img src={getAvatarPath(avatarId)} alt="" loading="lazy" />
+            <AvatarImage avatarId={avatarId} />
           </button>
         ))}
       </div>
