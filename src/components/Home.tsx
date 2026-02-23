@@ -2,20 +2,22 @@ type HomeProps = {
   onOpenFrameMode: () => void;
   onOpenOpeningMode: () => void;
   onOpenTierList: () => void;
+  onOpenMultiplayer: () => void;
 };
 
 export default function Home({
   onOpenFrameMode,
   onOpenOpeningMode,
   onOpenTierList,
+  onOpenMultiplayer,
 }: HomeProps) {
   return (
     <section className="panel home">
       <div className="menu__badge">Anime Guesser</div>
-      <h1 className="title">Выберите режим игры</h1>
+      <h1 className="title">Choose mode</h1>
       <p className="subtitle">
-        Два режима запуска и отдельный вход в тир-лист. Основной режим по кадрам
-        уже готов, режим по опенингам пока доступен как заготовка.
+        Classic frame mode, opening placeholder, tier-list route and a new
+        multiplayer lobby.
       </p>
 
       <div className="home__modes">
@@ -24,9 +26,9 @@ export default function Home({
           className="home__mode-card home__mode-card--frame"
           onClick={onOpenFrameMode}
         >
-          <div className="home__mode-title">Отгадать аниме по кадру</div>
+          <div className="home__mode-title">Guess by frame</div>
           <div className="home__mode-text">
-            Полный режим: настройте пул тайтлов и начинайте сессию.
+            Configure title pool and start solo gameplay.
           </div>
         </button>
 
@@ -35,19 +37,29 @@ export default function Home({
           className="home__mode-card home__mode-card--opening"
           onClick={onOpenOpeningMode}
         >
-          <div className="home__mode-title">Отгадать аниме по опенингу</div>
+          <div className="home__mode-title">Guess by opening</div>
           <div className="home__mode-text">
-            Каркас маршрута готов. Игровая логика будет добавлена позже.
+            Route placeholder. Gameplay logic will be added later.
+          </div>
+        </button>
+
+        <button
+          type="button"
+          className="home__mode-card home__mode-card--multi"
+          onClick={onOpenMultiplayer}
+        >
+          <div className="home__mode-title">Multiplayer room</div>
+          <div className="home__mode-text">
+            Private lobby with invite links, owner controls and shared rounds.
           </div>
         </button>
       </div>
 
       <div className="home__actions">
         <button type="button" className="btn btn--ghost" onClick={onOpenTierList}>
-          Тир-лист
+          Tier-list
         </button>
       </div>
     </section>
   );
 }
-

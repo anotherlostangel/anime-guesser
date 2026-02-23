@@ -1,9 +1,9 @@
-﻿import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import { cpSync, existsSync, mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 
-function copyPublicData() {
+function copyPublicData(): Plugin {
   return {
     name: "copy-public-data",
     apply: "build",
@@ -24,8 +24,20 @@ export default defineConfig({
     copyPublicDir: false,
   },
   server: {
+    proxy: {
+      "/api": {
+        target: "http://127.0.0.1:3001",
+        changeOrigin: true,
+      },
+      "/socket.io": {
+        target: "http://127.0.0.1:3001",
+        changeOrigin: true,
+        ws: true,
+      },
+    },
     watch: {
       ignored: ["**/public/frames/**", "**/public/videos/**"],
     },
   },
 });
+

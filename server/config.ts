@@ -1,0 +1,50 @@
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
+function loadEnvFile(): void {
+  const envPath = resolve(process.cwd(), ".env");
+  if (!existsSync(envPath)) return;
+
+  const raw = readFileSync(envPath, "utf8");
+  const lines = raw.split(/\r?\n/);
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const eqIndex = trimmed.indexOf("=");
+    if (eqIndex <= 0) continue;
+
+    const key = trimmed.slice(0, eqIndex).trim();
+    if (!key || process.env[key] !== undefined) continue;
+
+    let value = trimmed.slice(eqIndex + 1).trim();
+    if (
+      (value.startsWith("\"") && value.endsWith("\"")) ||
+      (value.startsWith("'") && value.endsWith("'"))
+    ) {
+      value = value.slice(1, -1);
+    }
+    process.env[key] = value;
+  }
+}
+
+function intEnv(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (!raw) return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed)) return fallback;
+  return parsed;
+}
+
+loadEnvFile();
+
+export const SERVER_PORT = intEnv("SERVER_PORT", 3001);
+export const JWT_SECRET = process.env.JWT_SECRET ?? "dev_secret_change_me";
+export const JWT_EXPIRES_USER_SEC = intEnv("JWT_EXPIRES_USER_SEC", 43200);
+export const OWNER_RECONNECT_GRACE_SEC = intEnv("OWNER_RECONNECT_GRACE_SEC", 180);
+
+export const INVITE_TTL_MS = 60 * 60 * 1000;
+export const ROOM_MAX_PLAYERS = 99;
+export const COOKIE_NAME = "afg_token";
+
+export const LOGIN_RATE_LIMIT_MAX = 10;
+export const LOGIN_RATE_LIMIT_WINDOW_SEC = 15 * 60;

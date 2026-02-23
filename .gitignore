@@ -11,6 +11,11 @@ dist/frames.zip
 node_modules/
 dist/
 
+# Local environment / sqlite database
+.env
+prisma/dev.db
+prisma/dev.db-journal
+
 # Collector runtime artifacts.
 scripts/link_collector/*.log
 scripts/link_collector/*.progress.json

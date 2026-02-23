@@ -1,0 +1,128 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+enum RoomStatus {
+  LOBBY
+  PLAYING
+  FINISHED
+}
+
+model User {
+  id           String             @id @default(cuid())
+  login        String?            @unique
+  passwordHash String?
+  nickname     String
+  avatarId     String
+  isGuest      Boolean            @default(false)
+  createdAt    DateTime           @default(now())
+  updatedAt    DateTime           @updatedAt
+  lastSeenAt   DateTime           @default(now())
+  ownedRooms   Room[]             @relation("RoomOwner")
+  memberships  RoomMember[]
+  directInvites RoomDirectInvite[]
+  roomKicks    RoomKick[]
+  gameAnswers  GameAnswer[]
+}
+
+model Room {
+  id                       String             @id @default(cuid())
+  ownerId                  String
+  owner                    User               @relation("RoomOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  status                   RoomStatus         @default(LOBBY)
+  inviteCode               String
+  inviteVersion            Int                @default(1)
+  inviteExpiresAt          DateTime
+  answerTimerSec           Int
+  revealTimerSec           Int
+  roundCount               Int
+  selectedAnimeIds         String
+  createdAt                DateTime           @default(now())
+  updatedAt                DateTime           @updatedAt
+  gameStartedAt            DateTime?
+  pausedByOwnerDisconnect  Boolean            @default(false)
+  pauseUntil               DateTime?
+  memberships              RoomMember[]
+  directInvites            RoomDirectInvite[]
+  kicks                    RoomKick[]
+  gameHistory              GameHistory[]
+  gameAnswers              GameAnswer[]
+
+  @@index([ownerId])
+  @@index([inviteCode])
+}
+
+model RoomMember {
+  roomId         String
+  userId         String
+  room           Room      @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  joinedAt       DateTime  @default(now())
+  isOnline       Boolean   @default(false)
+  lastConnection String?
+  lastSeenAt     DateTime  @default(now())
+  score          Int       @default(0)
+  answered       Int       @default(0)
+  correct        Int       @default(0)
+  totalAnswerMs  Int       @default(0)
+
+  @@id([roomId, userId])
+  @@index([userId])
+}
+
+model RoomDirectInvite {
+  roomId    String
+  userId    String
+  room      Room      @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime  @default(now())
+
+  @@id([roomId, userId])
+  @@index([userId])
+}
+
+model RoomKick {
+  roomId         String
+  userId         String
+  inviteVersion  Int
+  room           Room      @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt      DateTime  @default(now())
+
+  @@id([roomId, userId])
+}
+
+model GameAnswer {
+  id             String    @id @default(cuid())
+  roomId         String
+  userId         String
+  roundIndex     Int
+  questionId     String
+  selectedAnimeId String
+  correctAnimeId String
+  isCorrect      Boolean
+  elapsedMs      Int
+  createdAt      DateTime  @default(now())
+  room           Room      @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([roomId])
+  @@index([userId])
+}
+
+model GameHistory {
+  id          String    @id @default(cuid())
+  roomId      String
+  room        Room      @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  finishedAt  DateTime
+  roundsPlayed Int
+  payload     String
+  createdAt   DateTime  @default(now())
+
+  @@index([roomId])
+}

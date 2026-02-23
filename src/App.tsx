@@ -1,24 +1,36 @@
-﻿import { useEffect, useMemo, useState } from "react";
-import { loadDataset, type Dataset } from "./lib/data";
+import { useEffect, useMemo, useRef, useState } from "react";
+import AuthGate from "./components/AuthGate";
+import Game, { type SessionResult } from "./components/Game";
 import Home from "./components/Home";
 import Menu from "./components/Menu";
-import Game, { type SessionResult } from "./components/Game";
+import Multiplayer from "./components/Multiplayer";
 import Results from "./components/Results";
 import RoutePlaceholder from "./components/RoutePlaceholder";
-import { createSessionStatsState, finalizeSessionStats } from "./lib/session-stats";
+import { logoutSession, restoreAuthSession, type AuthSession } from "./lib/auth";
+import { getAvatarPath } from "./lib/avatars";
+import { loadDataset, type Dataset } from "./lib/data";
+import {
+  leaveCurrentLobby,
+  resetMultiplayerClient,
+  subscribeMultiplayerState,
+} from "./lib/multiplayer";
+import { normalizeRoute, type AppRoute } from "./lib/routes";
+import {
+  createSessionStatsState,
+  finalizeSessionStats,
+} from "./lib/session-stats";
 import {
   clearLastSummary,
-  clearSession,
   clearSeenIds,
+  clearSession,
   loadLastSummary,
-  loadSession,
   loadSeenIds,
+  loadSession,
   loadSettings,
   saveLastSummary,
   saveSettings,
   type StoredSession,
 } from "./lib/storage";
-import { normalizeRoute, type AppRoute } from "./lib/routes";
 import {
   filterDatasetByAnimeIds,
   getPlayableAnime,
@@ -43,10 +55,13 @@ export default function App() {
   const [dataset, setDataset] = useState<Dataset | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [isAuthLoading, setIsAuthLoading] = useState(true);
+  const [authSession, setAuthSession] = useState<AuthSession | null>(null);
   const [routePath, setRoutePath] = useState<AppRoute>(readInitialRoute);
   const [frameView, setFrameView] = useState<FrameViewState>("menu");
   const [resumeSession, setResumeSession] = useState<StoredSession | null>(null);
   const [results, setResults] = useState<SessionResult | null>(null);
+  const previousRouteRef = useRef<AppRoute>(readInitialRoute());
 
   const [sessionLength, setSessionLength] = useState<number | null>(() => {
     return loadSettings()?.sessionLength ?? DEFAULT_SESSION_LENGTH;
@@ -64,10 +79,23 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    void restoreAuthSession()
+      .then((session) => {
+        setAuthSession(session);
+      })
+      .catch(() => {
+        setAuthSession(null);
+      })
+      .finally(() => {
+        setIsAuthLoading(false);
+      });
+  }, []);
+
+  useEffect(() => {
     loadDataset()
       .then((data) => {
         if (!data.anime.length || !data.questions.length) {
-          throw new Error("Датасет пуст. Проверьте /public/data.");
+          throw new Error("Dataset is empty. Check /public/data files.");
         }
 
         const seenIds = new Set(loadSeenIds());
@@ -185,11 +213,40 @@ export default function App() {
     }
   }, [routePath, frameView]);
 
-  if (isLoading) {
+  useEffect(() => {
+    const previousRoute = previousRouteRef.current;
+    previousRouteRef.current = routePath;
+
+    if (previousRoute !== "/multiplayer" || routePath === "/multiplayer") {
+      return;
+    }
+
+    if (!authSession) {
+      return;
+    }
+
+    if (authSession.user.isGuest) {
+      void leaveCurrentLobby().finally(() => {
+        resetMultiplayerClient();
+        setAuthSession(null);
+      });
+      return;
+    }
+
+    void leaveCurrentLobby();
+  }, [routePath, authSession]);
+
+  useEffect(() => {
+    if (!authSession || routePath === "/multiplayer") return;
+    const unsubscribe = subscribeMultiplayerState(() => {});
+    return () => unsubscribe();
+  }, [authSession?.user.id, routePath]);
+
+  if (isLoading || isAuthLoading) {
     return (
       <div className="app">
         <section className="panel">
-          <div className="title">Загрузка…</div>
+          <div className="title">Loading...</div>
         </section>
       </div>
     );
@@ -199,11 +256,11 @@ export default function App() {
     return (
       <div className="app">
         <section className="panel">
-          <h1 className="title">Не удалось загрузить датасет</h1>
+          <h1 className="title">Failed to load dataset</h1>
           <p>{errorMessage}</p>
           <p>
-            Проверьте файлы <code>/public/data/anime.json</code> и{" "}
-            <code>/public/data/questions.json</code>. Также смотрите README.md.
+            Check <code>/public/data/anime.json</code> and{" "}
+            <code>/public/data/questions.json</code>.
           </p>
         </section>
       </div>
@@ -214,8 +271,47 @@ export default function App() {
     return null;
   }
 
+  if (!authSession) {
+    return (
+      <div className="app">
+        <AuthGate onAuthenticated={setAuthSession} />
+      </div>
+    );
+  }
+
   return (
     <div className="app">
+      {routePath !== "/multiplayer" && routePath !== "/game/frame" && (
+        <header className="account">
+          <button
+            type="button"
+            className="btn btn--ghost account__home"
+            onClick={() => navigate("/")}
+          >
+            Home
+          </button>
+          <div className="account__main">
+            <img
+              className="account__avatar"
+              src={getAvatarPath(authSession.user.avatarId)}
+              alt=""
+              loading="lazy"
+            />
+            <div className="account__meta">
+              <strong>{authSession.user.login ?? authSession.user.nickname}</strong>
+              <span>
+                {authSession.user.isGuest
+                  ? "guest account"
+                  : "registered account"}
+              </span>
+            </div>
+          </div>
+          <button type="button" className="btn" onClick={handleLogout}>
+            Logout
+          </button>
+        </header>
+      )}
+
       {routePath === "/" && (
         <Home
           onOpenFrameMode={() => {
@@ -224,6 +320,7 @@ export default function App() {
           }}
           onOpenOpeningMode={() => navigate("/game/opening")}
           onOpenTierList={() => navigate("/tier-list")}
+          onOpenMultiplayer={() => navigate("/multiplayer")}
         />
       )}
 
@@ -253,17 +350,14 @@ export default function App() {
                 />
               ) : (
                 <section className="panel">
-                  <h1 className="title">Нет вопросов для выбранного набора</h1>
-                  <p>
-                    Измените фильтр произведений или сбросьте выбор, чтобы
-                    начать игру.
-                  </p>
+                  <h1 className="title">No questions for selected pool</h1>
+                  <p>Change title filters and try again.</p>
                   <button
                     type="button"
                     className="btn btn--primary"
                     onClick={() => setFrameView("menu")}
                   >
-                    К настройкам
+                    Back to settings
                   </button>
                 </section>
               )}
@@ -294,13 +388,23 @@ export default function App() {
         </>
       )}
 
+      {routePath === "/multiplayer" && (
+        <Multiplayer
+          user={authSession.user}
+          anime={dataset.anime}
+          questions={dataset.questions}
+          onBack={() => navigate("/")}
+          onLogout={handleLogout}
+        />
+      )}
+
       {routePath === "/game/opening" && (
         <RoutePlaceholder
-          badge="Режим: опенинг"
-          title="Угадай аниме по опенингу"
-          description="Маршрут добавлен. Игровая логика и обработка аудио будут подключены в следующей итерации."
+          badge="Mode: opening"
+          title="Guess anime by opening"
+          description="Route placeholder. Audio game logic will be added later."
           onBack={() => navigate("/")}
-          actionLabel="К режиму по кадру"
+          actionLabel="Go to frame mode"
           onAction={() => {
             setFrameView("menu");
             navigate("/game/frame");
@@ -310,11 +414,11 @@ export default function App() {
 
       {routePath === "/tier-list" && (
         <RoutePlaceholder
-          badge="Раздел: тир-лист"
-          title="Тир-лист"
-          description="Страница добавлена как заглушка. Здесь появится управление тир-листом и сохраненными списками."
+          badge="Section: tier-list"
+          title="Tier-list"
+          description="Placeholder route for future tier-list management."
           onBack={() => navigate("/")}
-          actionLabel="К режимам игры"
+          actionLabel="Back to modes"
           onAction={() => navigate("/")}
         />
       )}
@@ -372,6 +476,18 @@ export default function App() {
     navigate("/");
   }
 
+  function handleLogout() {
+    logoutSession();
+    resetMultiplayerClient();
+    setAuthSession(null);
+    clearSession();
+    clearLastSummary();
+    setResumeSession(null);
+    setResults(null);
+    setFrameView("menu");
+    navigate("/");
+  }
+
   function navigate(path: AppRoute, replace = false) {
     if (typeof window === "undefined") return;
     if (window.location.pathname === path) return;
@@ -383,4 +499,3 @@ export default function App() {
     setRoutePath(normalizeRoute(path));
   }
 }
-

@@ -466,6 +466,12 @@ body {
     #191919;
 }
 
+.home__mode-card--multi {
+  background:
+    linear-gradient(145deg, rgba(255, 180, 90, 0.1), rgba(255, 255, 255, 0)),
+    #191919;
+}
+
 .home__mode-title {
   font-size: clamp(20px, 2.1vw, 28px);
   line-height: 1.2;
@@ -717,6 +723,492 @@ body {
   overflow-wrap: anywhere;
 }
 
+.account {
+  width: 100%;
+  max-width: min(100%, var(--surface-max));
+  margin: 0 auto 14px;
+  border: 2px solid var(--border);
+  border-radius: var(--radius);
+  background: #171717;
+  padding: 10px 12px;
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: 10px;
+  align-items: center;
+}
+
+.account__home {
+  justify-self: start;
+}
+
+.account__main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.account__avatar {
+  width: 46px;
+  height: 46px;
+  border-radius: 12px;
+  border: 2px solid #343434;
+  background: #111111;
+}
+
+.account__meta {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.account__meta strong {
+  line-height: 1.2;
+}
+
+.account__meta span {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.2;
+}
+
+.auth__tabs {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.auth__form {
+  display: grid;
+  gap: 14px;
+}
+
+.auth__field {
+  display: grid;
+  gap: 8px;
+  font-weight: 600;
+}
+
+.auth__avatars {
+  display: grid;
+  gap: 10px;
+}
+
+.auth__avatar-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.auth__avatar {
+  border: 2px solid var(--border);
+  border-radius: 16px;
+  padding: 6px;
+  background: #151515;
+  cursor: pointer;
+}
+
+.auth__avatar img {
+  width: 100%;
+  display: block;
+  border-radius: 10px;
+}
+
+.auth__avatar--active {
+  border-color: #4a4a4a;
+  background: #1d1d1d;
+}
+
+.auth__suggest {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.auth__error {
+  margin-top: 14px;
+  border: 2px solid rgba(248, 81, 73, 0.4);
+  border-radius: 14px;
+  background: rgba(248, 81, 73, 0.1);
+  padding: 10px 12px;
+}
+
+.option--selected {
+  border-color: #4f7cff;
+  background: rgba(79, 124, 255, 0.15);
+}
+
+.multiplayer {
+  text-align: left;
+}
+
+.multiplayer__feedback {
+  border: 2px solid var(--border);
+  border-radius: 14px;
+  padding: 10px 12px;
+  margin-bottom: 14px;
+  background: #181818;
+}
+
+.multiplayer__feedback--error {
+  border-color: rgba(248, 81, 73, 0.45);
+  background: rgba(248, 81, 73, 0.11);
+}
+
+.multiplayer__shell {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.multiplayer__room-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.multiplayer__card {
+  border: 2px solid var(--border);
+  border-radius: 16px;
+  background: #151515;
+  padding: 14px;
+  display: grid;
+  gap: 10px;
+}
+
+.multiplayer__title {
+  margin: 0;
+  font-size: 22px;
+}
+
+.multiplayer__join {
+  display: grid;
+  gap: 10px;
+}
+
+.multiplayer__slider-group {
+  display: grid;
+  gap: 10px;
+}
+
+.multiplayer__slider-group label {
+  display: grid;
+  gap: 8px;
+  font-weight: 600;
+}
+
+.multiplayer__invites {
+  margin-top: 16px;
+  display: grid;
+  gap: 10px;
+}
+
+.multiplayer__invite-list {
+  display: grid;
+  gap: 8px;
+}
+
+.multiplayer__invite-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border: 2px solid var(--border);
+  border-radius: 14px;
+  padding: 10px 12px;
+  background: #151515;
+}
+
+.multiplayer__room {
+  display: grid;
+  gap: 14px;
+}
+
+.multiplayer__row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  justify-content: space-between;
+}
+
+.multiplayer__invite-url {
+  border: 2px solid var(--border);
+  border-radius: 12px;
+  padding: 8px 10px;
+  background: #111111;
+  overflow-x: auto;
+}
+
+.multiplayer__actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.multiplayer__players {
+  display: grid;
+  gap: 8px;
+}
+
+.multiplayer__player-row {
+  border: 2px solid var(--border);
+  border-radius: 12px;
+  padding: 8px 10px;
+  display: flex;
+  gap: 10px;
+  justify-content: space-between;
+  align-items: center;
+  background: #111111;
+}
+
+.multiplayer__player-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.multiplayer__player-main img {
+  width: 42px;
+  height: 42px;
+  border-radius: 10px;
+  border: 2px solid #303030;
+}
+
+.multiplayer__player-name {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-weight: 600;
+}
+
+.multiplayer__owner-tag {
+  border: 2px solid #3e3e3e;
+  border-radius: 999px;
+  padding: 1px 8px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-size: 9px;
+  color: var(--muted);
+}
+
+.multiplayer__row-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.multiplayer__search-results {
+  display: grid;
+  gap: 8px;
+  max-height: 260px;
+  overflow: auto;
+  padding-right: 2px;
+}
+
+.multiplayer__search-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  border: 2px solid var(--border);
+  border-radius: 12px;
+  padding: 8px 10px;
+  background: #111111;
+}
+
+.multiplayer__search-row input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+}
+
+.multiplayer__search-user {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.multiplayer__search-user img {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  border: 2px solid #2f2f2f;
+}
+
+.multiplayer-game {
+  width: 100%;
+}
+
+.multiplayer-game .game__layout {
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr) var(--sidebar-width);
+}
+
+.multiplayer-game .game__spacer-right {
+  width: var(--sidebar-width);
+}
+
+.multiplayer-game__round {
+  border: 2px solid var(--border);
+  border-radius: 16px;
+  background: #1a1a1a;
+  padding: 10px 12px;
+  display: grid;
+  gap: 4px;
+  font-weight: 600;
+}
+
+.multiplayer-game__options {
+  height: 100%;
+}
+
+.multiplayer-game__rail {
+  width: 100%;
+  border: 2px solid var(--border);
+  border-radius: var(--radius);
+  background: #1a1a1a;
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  letter-spacing: 0.1em;
+  font-weight: 700;
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+}
+
+.multiplayer-game__spacer {
+  display: grid;
+  gap: 10px;
+  align-content: start;
+}
+
+.multiplayer-game__status {
+  border: 2px solid var(--border);
+  border-radius: 16px;
+  background: #1a1a1a;
+  padding: 8px 10px;
+  display: grid;
+  gap: 8px;
+}
+
+.multiplayer-game__countdown {
+  font-size: 13px;
+  letter-spacing: 0.08em;
+  font-weight: 700;
+}
+
+.multiplayer-game__account {
+  border: 2px solid var(--border);
+  border-radius: 16px;
+  background: #1a1a1a;
+  padding: 8px 10px;
+  display: grid;
+  gap: 8px;
+}
+
+.multiplayer-game__account-btn {
+  width: 100%;
+}
+
+.multiplayer-game__account-main {
+  display: grid;
+  justify-items: center;
+  text-align: center;
+  gap: 6px;
+}
+
+.multiplayer-game__account-avatar {
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  border: 2px solid #2f2f2f;
+}
+
+.multiplayer-game__account-meta {
+  display: grid;
+  gap: 2px;
+}
+
+.multiplayer-game__account-meta span {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.2;
+}
+
+.multiplayer-game__owner-label {
+  color: var(--ink);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.multiplayer-game__account-score {
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.multiplayer__votes {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+}
+
+.multiplayer__votes img,
+.multiplayer__votes-more {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  border: 2px solid #3a3a3a;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  background: #161616;
+  color: var(--ink);
+}
+
+.multiplayer__votes-empty {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.multiplayer__finished {
+  display: grid;
+  gap: 14px;
+}
+
+.multiplayer__leaderboard {
+  border: 2px solid var(--border);
+  border-radius: 14px;
+  background: #151515;
+  padding: 8px 10px;
+  display: grid;
+  gap: 8px;
+}
+
+.multiplayer__leaderboard-row {
+  display: grid;
+  grid-template-columns: auto auto 1fr auto;
+  align-items: center;
+  gap: 8px;
+  border: 2px solid var(--border);
+  border-radius: 10px;
+  background: #111111;
+  padding: 6px 8px;
+}
+
+.multiplayer__leaderboard-row img {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  border: 2px solid #2e2e2e;
+}
+
 @keyframes fadeIn {
   from {
     opacity: 0;
@@ -810,6 +1302,33 @@ body {
 }
 
 @media (max-width: 980px) {
+  .account {
+    grid-template-columns: 1fr;
+  }
+
+  .account__home {
+    justify-self: stretch;
+  }
+
+  .account__main {
+    justify-content: center;
+  }
+
+  .multiplayer__shell,
+  .multiplayer__room-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .multiplayer-game__rail {
+    writing-mode: horizontal-tb;
+    transform: none;
+    min-height: 44px;
+  }
+
+  .multiplayer-game .game__spacer-right {
+    display: grid;
+  }
+
   .game__layout {
     grid-template-columns: 1fr;
     --answers-area: auto;
@@ -854,6 +1373,22 @@ body {
 }
 
 @media (max-width: 720px) {
+  .auth__avatar-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .multiplayer__actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .multiplayer__invite-row,
+  .multiplayer__search-row,
+  .multiplayer__player-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
   .panel {
     padding: 30px 22px;
   }

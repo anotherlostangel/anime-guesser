@@ -90,16 +90,16 @@ export function buildTitleCollections(anime: Anime[]): TitleCollection[] {
     buckets.get(collectionId)?.ids.add(item.id);
   }
 
-  return COLLECTION_ORDER
-    .map((id) => {
-      const entry = buckets.get(id);
-      if (!entry || entry.ids.size === 0) return null;
-      return {
-        id,
-        label: entry.label,
-        animeIds: Array.from(entry.ids),
-      };
-    })
-    .filter((item): item is TitleCollection => Boolean(item));
+  const collections: TitleCollection[] = [];
+  for (const id of COLLECTION_ORDER) {
+    const entry = buckets.get(id);
+    if (!entry || entry.ids.size === 0) continue;
+    collections.push({
+      id,
+      label: entry.label,
+      animeIds: Array.from(entry.ids),
+    });
+  }
+  return collections;
 }
 

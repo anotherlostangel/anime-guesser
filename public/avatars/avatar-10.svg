@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+<rect width="256" height="256" fill="#1f2833"/>
+<circle cx="220" cy="244" r="34" fill="#f94144" opacity="0.50"/>
+<circle cx="133" cy="228" r="71" fill="#ffd166" opacity="0.48"/>
+<circle cx="268" cy="161" r="88" fill="#ff6b6b" opacity="0.61"/>
+<circle cx="24" cy="216" r="19" fill="#577590" opacity="0.71"/>
+<circle cx="213" cy="123" r="22" fill="#ffd166" opacity="0.56"/>
+<circle cx="4" cy="157" r="44" fill="#ffd166" opacity="0.74"/>
+<rect x="-1" y="178" width="71" height="42" fill="#4cc9f0" opacity="0.41" transform="rotate(288 34.5 199.0)"/>
+<rect x="220" y="-26" width="57" height="111" fill="#90be6d" opacity="0.56" transform="rotate(247 248.5 29.5)"/>
+<rect x="39" y="-12" width="147" height="40" fill="#f3722c" opacity="0.31" transform="rotate(96 112.5 8.0)"/>
+<rect x="120" y="-10" width="68" height="147" fill="#4cc9f0" opacity="0.24" transform="rotate(264 154.0 63.5)"/>
+<polygon points="107,226 195,96 220,161 10,119 125,187" fill="#43aa8b" opacity="0.63"/>
+<polygon points="211,148 214,-13 236,38 132,124 87,187" fill="#ffd166" opacity="0.35"/>
+<polygon points="65,161 146,36 237,216 33,83 86,223" fill="#f94144" opacity="0.29"/>
+</svg>

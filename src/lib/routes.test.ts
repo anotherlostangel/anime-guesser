@@ -7,6 +7,7 @@ test("normalizeRoute resolves supported routes", () => {
   assert.equal(normalizeRoute("/game/frame"), "/game/frame");
   assert.equal(normalizeRoute("/game/opening"), "/game/opening");
   assert.equal(normalizeRoute("/tier-list"), "/tier-list");
+  assert.equal(normalizeRoute("/multiplayer"), "/multiplayer");
 });
 
 test("normalizeRoute trims trailing slash and falls back to home", () => {
