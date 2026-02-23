@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AuthUser } from "../lib/auth";
 import { getAvatarPath } from "../lib/avatars";
-import type { Anime, Question } from "../lib/data";
+import type { Anime } from "../lib/data";
 import Header from "./Header";
 import {
   type ActionResult,
@@ -34,7 +34,6 @@ import {
 type MultiplayerProps = {
   user: AuthUser;
   anime: Anime[];
-  questions: Question[];
   onBack: () => void;
   onLogout: () => void;
 };
@@ -60,7 +59,6 @@ function displayLogin(user: { login: string | null; nickname: string }): string 
 export default function Multiplayer({
   user,
   anime,
-  questions,
   onBack,
   onLogout,
 }: MultiplayerProps) {
@@ -69,19 +67,12 @@ export default function Multiplayer({
   );
   const [feedback, setFeedback] = useState<Feedback | null>(null);
 
-  const [createAnswerTimer, setCreateAnswerTimer] = useState(DEFAULT_ANSWER_TIMER);
-  const [createRevealTimer, setCreateRevealTimer] = useState(DEFAULT_REVEAL_TIMER);
-  const [createQuestionLimit, setCreateQuestionLimit] = useState(
-    DEFAULT_QUESTION_LIMIT
-  );
-  const [createSelectedAnimeIds, setCreateSelectedAnimeIds] = useState<string[]>([]);
-  const [joinRoomId, setJoinRoomId] = useState("");
   const [joinInviteCode, setJoinInviteCode] = useState("");
+  const [showJoinForm, setShowJoinForm] = useState(false);
   const [playerSearch, setPlayerSearch] = useState("");
   const [onlinePlayers, setOnlinePlayers] = useState<OnlinePlayer[]>([]);
 
   const inviteQueryHandledRef = useRef(false);
-  const maxQuestionLimit = Math.max(1, Math.min(200, questions.length));
 
   const animeById = useMemo(() => {
     const map = new Map<string, Anime>();
@@ -96,22 +87,6 @@ export default function Multiplayer({
   );
 
   useEffect(() => subscribeMultiplayerState(setSnapshot), []);
-
-  useEffect(() => {
-    setCreateQuestionLimit((current) =>
-      Math.max(1, Math.min(maxQuestionLimit, current))
-    );
-  }, [maxQuestionLimit]);
-
-  useEffect(() => {
-    const animeIds = anime.map((item) => item.id);
-    const idSet = new Set(animeIds);
-    setCreateSelectedAnimeIds((current) => {
-      const filtered = current.filter((id) => idSet.has(id));
-      if (filtered.length > 0) return filtered;
-      return animeIds;
-    });
-  }, [anime]);
 
   useEffect(() => {
     if (!myRoom || myRoom.status !== "lobby" || myRoom.ownerUserId !== user.id) {
@@ -162,7 +137,7 @@ export default function Multiplayer({
 
     void (async () => {
       const result = await joinRoomByInvite({
-        roomId: parsed.roomId,
+        roomId: parsed.roomId ?? undefined,
         inviteCode: parsed.inviteCode,
         user,
       });
@@ -223,46 +198,29 @@ export default function Multiplayer({
     return result;
   }
 
-  function toggleCreateAnime(animeId: string) {
-    setCreateSelectedAnimeIds((current) => {
-      const exists = current.includes(animeId);
-      if (exists) {
-        const filtered = current.filter((item) => item !== animeId);
-        return filtered.length > 0 ? filtered : current;
-      }
-      return [...current, animeId];
-    });
-  }
-
-  function selectAllCreateAnime() {
-    setCreateSelectedAnimeIds(anime.map((item) => item.id));
-  }
-
   async function handleCreateRoom() {
     const result = await runAction(() =>
       createRoom({
         owner: user,
-        answerTimerSec: createAnswerTimer,
-        revealTimerSec: createRevealTimer,
-        questionLimit: createQuestionLimit,
-        selectedAnimeIds: createSelectedAnimeIds,
+        answerTimerSec: DEFAULT_ANSWER_TIMER,
+        revealTimerSec: DEFAULT_REVEAL_TIMER,
+        questionLimit: DEFAULT_QUESTION_LIMIT,
       })
     );
     if (!result.ok) {
       return;
     }
-    setInfo("Room created.");
+    setFeedback(null);
   }
 
   async function handleJoinByCode() {
-    if (!joinRoomId.trim() || !joinInviteCode.trim()) {
-      setError("Provide room id and invite code.");
+    if (!joinInviteCode.trim()) {
+      setError("Provide room code.");
       return;
     }
 
     const result = await runAction(() =>
       joinRoomByInvite({
-        roomId: joinRoomId.trim(),
         inviteCode: joinInviteCode.trim(),
         user,
       })
@@ -270,8 +228,8 @@ export default function Multiplayer({
     if (!result.ok) {
       return;
     }
-    setJoinRoomId("");
     setJoinInviteCode("");
+    setShowJoinForm(false);
     setInfo("Joined room.");
   }
 
@@ -295,7 +253,7 @@ export default function Multiplayer({
     if (!result.ok) {
       return;
     }
-    setInfo("Left room.");
+    setFeedback(null);
   }
 
   async function handleDeleteRoom(room: MultiplayerRoom) {
@@ -318,7 +276,7 @@ export default function Multiplayer({
     if (!result.ok) {
       return;
     }
-    setInfo("Invite link regenerated.");
+    setFeedback(null);
   }
 
   async function handleInvitePlayer(room: MultiplayerRoom, targetUserId: string) {
@@ -494,67 +452,9 @@ export default function Multiplayer({
 
         {!myRoom && (
           <>
-            <div className="multiplayer__shell">
-              <div className="multiplayer__card">
-                <h2 className="multiplayer__title">Create Room</h2>
-                <div className="multiplayer__slider-group">
-                  <label>
-                    Answer timer: {createAnswerTimer}s
-                    <input
-                      type="range"
-                      min={1}
-                      max={60}
-                      value={createAnswerTimer}
-                      onChange={(event) => {
-                        setCreateAnswerTimer(Number(event.target.value));
-                      }}
-                    />
-                  </label>
-                  <label>
-                    Post-round pause: {createRevealTimer}s
-                    <input
-                      type="range"
-                      min={1}
-                      max={60}
-                      value={createRevealTimer}
-                      onChange={(event) => {
-                        setCreateRevealTimer(Number(event.target.value));
-                      }}
-                    />
-                  </label>
-                  <label>
-                    Rounds: {createQuestionLimit}
-                    <input
-                      type="range"
-                      min={1}
-                      max={maxQuestionLimit}
-                      value={createQuestionLimit}
-                      onChange={(event) => {
-                        setCreateQuestionLimit(Number(event.target.value));
-                      }}
-                    />
-                  </label>
-                </div>
-                <div className="multiplayer__actions">
-                  <span className="menu__hint">
-                    Anime pool: {createSelectedAnimeIds.length}
-                  </span>
-                  <button type="button" className="chip" onClick={selectAllCreateAnime}>
-                    Select all
-                  </button>
-                </div>
-                <div className="multiplayer__search-results">
-                  {anime.slice(0, 80).map((item) => (
-                    <label key={item.id} className="multiplayer__search-row">
-                      <span>{item.titleRu}</span>
-                      <input
-                        type="checkbox"
-                        checked={createSelectedAnimeIds.includes(item.id)}
-                        onChange={() => toggleCreateAnime(item.id)}
-                      />
-                    </label>
-                  ))}
-                </div>
+            <div className="multiplayer__entry">
+              <h2 className="multiplayer__title">Room actions</h2>
+              <div className="multiplayer__entry-actions">
                 <button
                   type="button"
                   className="btn btn--primary"
@@ -562,28 +462,47 @@ export default function Multiplayer({
                 >
                   Create room
                 </button>
-              </div>
-
-              <div className="multiplayer__card">
-                <h2 className="multiplayer__title">Join by Code</h2>
-                <div className="multiplayer__join">
-                  <input
-                    className="menu__input"
-                    placeholder="Room id"
-                    value={joinRoomId}
-                    onChange={(event) => setJoinRoomId(event.target.value)}
-                  />
-                  <input
-                    className="menu__input"
-                    placeholder="Invite code"
-                    value={joinInviteCode}
-                    onChange={(event) => setJoinInviteCode(event.target.value)}
-                  />
-                </div>
-                <button type="button" className="btn" onClick={handleJoinByCode}>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    setShowJoinForm((current) => !current);
+                    setFeedback(null);
+                  }}
+                >
                   Join room
                 </button>
               </div>
+
+              {showJoinForm && (
+                <div className="multiplayer__entry-join">
+                  <input
+                    className="menu__input"
+                    placeholder="Room code"
+                    value={joinInviteCode}
+                    onChange={(event) => setJoinInviteCode(event.target.value)}
+                  />
+                  <div className="multiplayer__actions">
+                    <button
+                      type="button"
+                      className="btn btn--primary"
+                      onClick={handleJoinByCode}
+                    >
+                      Join
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn--ghost"
+                      onClick={() => {
+                        setShowJoinForm(false);
+                        setJoinInviteCode("");
+                      }}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
 
             {invitedRooms.length > 0 && (
@@ -702,12 +621,7 @@ function LobbyView({
   onInvitePlayer,
   onSettingsChange,
 }: LobbyViewProps) {
-  const now = Date.now();
   const invitePath = buildInvitePath(room);
-  const inviteExpiresInSec = Math.max(
-    0,
-    Math.ceil((room.invite.expiresAt - now) / 1000)
-  );
 
   const memberSet = useMemo(
     () => new Set(room.players.map((player) => player.userId)),
@@ -723,6 +637,17 @@ function LobbyView({
     const value = `${displayLogin(profile)} ${profile.nickname}`.toLowerCase();
     return value.includes(search);
   });
+
+  function clampNumberInput(
+    rawValue: string,
+    min: number,
+    max: number,
+    fallback: number
+  ): number {
+    const parsed = Number(rawValue);
+    if (!Number.isFinite(parsed)) return fallback;
+    return Math.max(min, Math.min(max, Math.round(parsed)));
+  }
 
   function toggleAnimeInRoom(animeId: string) {
     if (!isOwner) return;
@@ -757,11 +682,38 @@ function LobbyView({
     );
   }
 
+  function deselectAllAnimeInRoom() {
+    if (!isOwner) return;
+    onSettingsChange(
+      room.settings.answerTimerSec,
+      room.settings.revealTimerSec,
+      room.settings.questionLimit,
+      []
+    );
+  }
+
   return (
     <div className="multiplayer__room">
+      <div className="multiplayer__card">
+        <div className="menu__label">Invite Link</div>
+        <div className="multiplayer__invite-url">
+          <code>{invitePath}</code>
+        </div>
+        <div className="multiplayer__actions">
+          <button type="button" className="btn" onClick={onCopyInvite}>
+            Copy
+          </button>
+          {isOwner && (
+            <button type="button" className="btn" onClick={onRegenerateInvite}>
+              Regenerate
+            </button>
+          )}
+        </div>
+      </div>
+
       <div className="multiplayer__row">
         <span>
-          Room: <code>{room.id}</code>
+          Invite code: <code>{room.invite.code}</code>
         </span>
         <span>
           Owner:{" "}
@@ -776,40 +728,27 @@ function LobbyView({
         </span>
       </div>
 
-      <div className="multiplayer__room-grid">
-        <div className="multiplayer__card">
-          <div className="menu__label">Invite Link</div>
-          <div className="multiplayer__invite-url">
-            <code>{invitePath}</code>
-          </div>
-          <div className="menu__hint">
-            Expires in {inviteExpiresInSec} sec (max 60 minutes).
-          </div>
-          <div className="multiplayer__actions">
-            <button type="button" className="btn" onClick={onCopyInvite}>
-              Copy
-            </button>
-            {isOwner && (
-              <button type="button" className="btn" onClick={onRegenerateInvite}>
-                Regenerate
-              </button>
-            )}
-          </div>
-        </div>
-
-        <div className="multiplayer__card">
-          <div className="menu__label">Room Timers</div>
-          <div className="multiplayer__slider-group">
-            <label>
-              Answer: {room.settings.answerTimerSec}s
+      <div className="multiplayer__card">
+        <div className="menu__label">Room Timers</div>
+        <div className="multiplayer__timer-grid">
+          <div className="multiplayer__timer-item">
+            <label className="multiplayer__timer-label">
+              <span>Answer (sec)</span>
               <input
-                type="range"
+                type="number"
                 min={1}
                 max={60}
+                step={1}
+                className="menu__input multiplayer__timer-input"
                 value={room.settings.answerTimerSec}
                 onChange={(event) =>
                   onSettingsChange(
-                    Number(event.target.value),
+                    clampNumberInput(
+                      event.target.value,
+                      1,
+                      60,
+                      room.settings.answerTimerSec
+                    ),
                     room.settings.revealTimerSec,
                     room.settings.questionLimit,
                     room.settings.selectedAnimeIds
@@ -818,17 +757,47 @@ function LobbyView({
                 disabled={!isOwner}
               />
             </label>
-            <label>
-              Reveal pause: {room.settings.revealTimerSec}s
+            <div className="multiplayer__presets">
+              {[10, 15, 30].map((preset) => (
+                <button
+                  key={`answer-${preset}`}
+                  type="button"
+                  className="chip"
+                  onClick={() =>
+                    onSettingsChange(
+                      preset,
+                      room.settings.revealTimerSec,
+                      room.settings.questionLimit,
+                      room.settings.selectedAnimeIds
+                    )
+                  }
+                  disabled={!isOwner}
+                >
+                  {preset}s
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="multiplayer__timer-item">
+            <label className="multiplayer__timer-label">
+              <span>Reveal (sec)</span>
               <input
-                type="range"
+                type="number"
                 min={1}
                 max={60}
+                step={1}
+                className="menu__input multiplayer__timer-input"
                 value={room.settings.revealTimerSec}
                 onChange={(event) =>
                   onSettingsChange(
                     room.settings.answerTimerSec,
-                    Number(event.target.value),
+                    clampNumberInput(
+                      event.target.value,
+                      1,
+                      60,
+                      room.settings.revealTimerSec
+                    ),
                     room.settings.questionLimit,
                     room.settings.selectedAnimeIds
                   )
@@ -836,54 +805,106 @@ function LobbyView({
                 disabled={!isOwner}
               />
             </label>
-            <label>
-              Rounds: {room.settings.questionLimit}
+            <div className="multiplayer__presets">
+              {[3, 6, 10].map((preset) => (
+                <button
+                  key={`reveal-${preset}`}
+                  type="button"
+                  className="chip"
+                  onClick={() =>
+                    onSettingsChange(
+                      room.settings.answerTimerSec,
+                      preset,
+                      room.settings.questionLimit,
+                      room.settings.selectedAnimeIds
+                    )
+                  }
+                  disabled={!isOwner}
+                >
+                  {preset}s
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="multiplayer__timer-item">
+            <label className="multiplayer__timer-label">
+              <span>Rounds</span>
               <input
-                type="range"
+                type="number"
                 min={1}
                 max={200}
+                step={1}
+                className="menu__input multiplayer__timer-input"
                 value={room.settings.questionLimit}
                 onChange={(event) =>
                   onSettingsChange(
                     room.settings.answerTimerSec,
                     room.settings.revealTimerSec,
-                    Number(event.target.value),
+                    clampNumberInput(
+                      event.target.value,
+                      1,
+                      200,
+                      room.settings.questionLimit
+                    ),
                     room.settings.selectedAnimeIds
                   )
                 }
                 disabled={!isOwner}
               />
             </label>
+            <div className="multiplayer__presets">
+              {[10, 20, 40].map((preset) => (
+                <button
+                  key={`rounds-${preset}`}
+                  type="button"
+                  className="chip"
+                  onClick={() =>
+                    onSettingsChange(
+                      room.settings.answerTimerSec,
+                      room.settings.revealTimerSec,
+                      preset,
+                      room.settings.selectedAnimeIds
+                    )
+                  }
+                  disabled={!isOwner}
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
           </div>
-          <div className="multiplayer__actions">
-            <span className="menu__hint">
-              Anime pool: {room.settings.selectedAnimeIds.length}
-            </span>
-            {isOwner && (
+        </div>
+        <div className="multiplayer__actions">
+          {isOwner && (
+            <>
               <button type="button" className="chip" onClick={selectAllAnimeInRoom}>
                 Select all
               </button>
-            )}
-          </div>
-          <div className="multiplayer__search-results">
-            {allAnime.slice(0, 80).map((item) => (
-              <label key={item.id} className="multiplayer__search-row">
-                <span>{item.titleRu}</span>
-                <input
-                  type="checkbox"
-                  checked={room.settings.selectedAnimeIds.includes(item.id)}
-                  onChange={() => toggleAnimeInRoom(item.id)}
-                  disabled={!isOwner}
-                />
-              </label>
-            ))}
-          </div>
-          {isOwner && (
-            <button type="button" className="btn btn--primary" onClick={onStart}>
-              Start game
-            </button>
+              <button type="button" className="chip" onClick={deselectAllAnimeInRoom}>
+                Deselect all
+              </button>
+            </>
           )}
         </div>
+        <div className="multiplayer__search-results">
+          {allAnime.slice(0, 80).map((item) => (
+            <label key={item.id} className="multiplayer__search-row">
+              <span>{item.titleRu}</span>
+              <input
+                type="checkbox"
+                checked={room.settings.selectedAnimeIds.includes(item.id)}
+                onChange={() => toggleAnimeInRoom(item.id)}
+                disabled={!isOwner}
+              />
+            </label>
+          ))}
+        </div>
+        {isOwner && (
+          <button type="button" className="btn btn--primary" onClick={onStart}>
+            Start game
+          </button>
+        )}
       </div>
 
       <div className="multiplayer__card">
@@ -1188,7 +1209,6 @@ function GameView({
               />
               <div className="multiplayer-game__account-meta">
                 <strong>{displayLogin(user)}</strong>
-                <span>{user.isGuest ? "guest account" : "registered account"}</span>
                 {room.ownerUserId === userId && (
                   <span className="multiplayer-game__owner-label">Lobby owner</span>
                 )}

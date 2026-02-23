@@ -16,7 +16,7 @@ type AuthGateProps = {
 };
 
 type InviteContext = {
-  roomId: string;
+  roomId: string | null;
   inviteCode: string;
 };
 
@@ -24,8 +24,8 @@ function parseInviteFromSearch(search: string): InviteContext | null {
   const params = new URLSearchParams(search);
   const roomId = params.get("room")?.trim() ?? "";
   const inviteCode = params.get("invite")?.trim() ?? "";
-  if (!roomId || !inviteCode) return null;
-  return { roomId, inviteCode };
+  if (!inviteCode) return null;
+  return { roomId: roomId || null, inviteCode };
 }
 
 export default function AuthGate({ onAuthenticated }: AuthGateProps) {
@@ -121,7 +121,7 @@ export default function AuthGate({ onAuthenticated }: AuthGateProps) {
             void run(() =>
               createGuestSession({
                 avatarId: guestAvatarId,
-                roomId: inviteContext.roomId,
+                roomId: inviteContext.roomId ?? undefined,
                 inviteCode: inviteContext.inviteCode,
               })
             );

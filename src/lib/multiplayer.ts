@@ -309,21 +309,20 @@ export function listInvitedRooms(
 
 export function buildInvitePath(room: MultiplayerRoom): string {
   const query = new URLSearchParams({
-    room: room.id,
     invite: room.invite.code,
   });
   return `/multiplayer?${query.toString()}`;
 }
 
 export function parseInviteSearch(search: string): {
-  roomId: string;
+  roomId: string | null;
   inviteCode: string;
 } | null {
   const params = new URLSearchParams(search);
   const roomId = params.get("room")?.trim() ?? "";
   const inviteCode = params.get("invite")?.trim() ?? "";
-  if (!roomId || !inviteCode) return null;
-  return { roomId, inviteCode };
+  if (!inviteCode) return null;
+  return { roomId: roomId || null, inviteCode };
 }
 
 export async function searchOnlinePlayers(query: string): Promise<OnlinePlayer[]> {
@@ -393,7 +392,7 @@ export async function invitePlayerDirect(input: {
 }
 
 export async function joinRoomByInvite(input: {
-  roomId: string;
+  roomId?: string;
   inviteCode: string;
   user: AuthUser;
 }): Promise<ActionResult<MultiplayerRoom>> {

@@ -267,7 +267,7 @@ function clampQuestionLimit(value: unknown, fallback: number): number {
   return Math.max(1, Math.min(200, rounded));
 }
 
-function normalizeSelectedAnimeIds(value: unknown): string[] {
+function normalizeSelectedAnimeIds(value: unknown, allowEmpty = false): string[] {
   if (!Array.isArray(value)) {
     return datasetAnimeIds.slice();
   }
@@ -280,6 +280,9 @@ function normalizeSelectedAnimeIds(value: unknown): string[] {
     seen.add(id);
   }
   if (seen.size === 0) {
+    if (allowEmpty) {
+      return [];
+    }
     return datasetAnimeIds.slice();
   }
   return Array.from(seen);
@@ -288,7 +291,7 @@ function normalizeSelectedAnimeIds(value: unknown): string[] {
 function parseRoomAnimeIds(raw: string): string[] {
   try {
     const parsed = JSON.parse(raw) as unknown;
-    return normalizeSelectedAnimeIds(parsed);
+    return normalizeSelectedAnimeIds(parsed, true);
   } catch {
     return datasetAnimeIds.slice();
   }
@@ -296,6 +299,30 @@ function parseRoomAnimeIds(raw: string): string[] {
 
 function generateInviteCode(): string {
   return Math.random().toString(36).slice(2, 10).toUpperCase();
+}
+
+async function generateUniqueInviteCode(excludeRoomId?: string): Promise<string> {
+  for (let attempt = 0; attempt < 64; attempt += 1) {
+    const candidate = generateInviteCode();
+    const existing = await prisma.room.findFirst({
+      where: {
+        inviteCode: candidate,
+        ...(excludeRoomId
+          ? {
+              id: {
+                not: excludeRoomId,
+              },
+            }
+          : {}),
+      },
+      select: { id: true },
+    });
+    if (!existing) {
+      return candidate;
+    }
+  }
+
+  throw new Error("Failed to generate unique invite code.");
 }
 
 async function generateGuestLogin(roomId: string): Promise<string> {
@@ -422,6 +449,58 @@ async function findRoomById(roomId: string): Promise<RoomWithRelations | null> {
     where: { id: roomId },
     ...roomWithRelations,
   });
+}
+
+async function resolveLobbyByInviteInput(input: {
+  inviteCode: string;
+  roomId?: string;
+}): Promise<ActionResult<RoomWithRelations>> {
+  const inviteCode = input.inviteCode.trim();
+  if (!inviteCode) {
+    return fail("Invite code is required.");
+  }
+
+  const roomId = input.roomId?.trim() ?? "";
+  if (roomId.length > 0) {
+    const room = await findRoomById(roomId);
+    if (!room) {
+      return fail("Room not found.");
+    }
+    if (room.status !== RoomStatus.LOBBY) {
+      return fail("Game already started.");
+    }
+    if (room.inviteCode !== inviteCode) {
+      return fail("Invite code is invalid.");
+    }
+    if (room.inviteExpiresAt.getTime() < Date.now()) {
+      return fail("Invite link expired.");
+    }
+    return ok(room);
+  }
+
+  const rooms = await prisma.room.findMany({
+    where: {
+      inviteCode,
+      status: RoomStatus.LOBBY,
+    },
+    orderBy: {
+      updatedAt: "desc",
+    },
+    take: 2,
+    ...roomWithRelations,
+  });
+  if (rooms.length === 0) {
+    return fail("Invite code is invalid.");
+  }
+  if (rooms.length > 1) {
+    return fail("Invite code conflict. Ask owner to regenerate link.");
+  }
+
+  const room = rooms[0];
+  if (room.inviteExpiresAt.getTime() < Date.now()) {
+    return fail("Invite link expired.");
+  }
+  return ok(room);
 }
 
 async function findRoomIdByUserId(userId: string): Promise<string | null> {
@@ -607,9 +686,7 @@ function clearAuthCookie(reply: FastifyReply): void {
 }
 
 function optionAnimeIdsForRoom(room: RoomWithRelations): string[] {
-  const selected = parseRoomAnimeIds(room.selectedAnimeIds);
-  if (selected.length > 0) return selected;
-  return datasetAnimeIds.slice();
+  return parseRoomAnimeIds(room.selectedAnimeIds);
 }
 
 function questionIndicesForRoom(room: RoomWithRelations): number[] {
@@ -1435,30 +1512,24 @@ async function bootstrap(): Promise<void> {
   app.post("/api/auth/guest", async (request: FastifyRequest, reply: FastifyReply) => {
     const body = roomActionInput(request);
     const avatarRaw = typeof body.avatarId === "string" ? body.avatarId : "";
-    const roomId = typeof body.roomId === "string" ? body.roomId.trim() : "";
     const inviteCode = typeof body.inviteCode === "string" ? body.inviteCode.trim() : "";
-    if (!roomId || !inviteCode) {
-      reply.status(400).send({ error: "Room id and invite code are required." });
+    const roomId = typeof body.roomId === "string" ? body.roomId.trim() : "";
+
+    if (!inviteCode) {
+      reply.status(400).send({ error: "Invite code is required." });
       return;
     }
 
-    const room = await findRoomById(roomId);
-    if (!room) {
-      reply.status(404).send({ error: "Room not found." });
+    const resolvedRoom = await resolveLobbyByInviteInput({
+      inviteCode,
+      roomId: roomId || undefined,
+    });
+    if (!resolvedRoom.ok) {
+      reply.status(400).send({ error: resolvedRoom.error });
       return;
     }
-    if (room.status !== RoomStatus.LOBBY) {
-      reply.status(400).send({ error: "Game already started." });
-      return;
-    }
-    if (room.inviteCode !== inviteCode) {
-      reply.status(400).send({ error: "Invite code is invalid." });
-      return;
-    }
-    if (room.inviteExpiresAt.getTime() < Date.now()) {
-      reply.status(400).send({ error: "Invite link expired." });
-      return;
-    }
+
+    const room = resolvedRoom.value;
     if (room.memberships.length >= ROOM_MAX_PLAYERS) {
       reply.status(400).send({ error: "Room is full." });
       return;
@@ -1589,13 +1660,14 @@ async function bootstrap(): Promise<void> {
       const revealTimerSec = clampTimerSec(body.revealTimerSec, 6);
       const questionLimit = clampQuestionLimit(body.questionLimit, 20);
       const selectedAnimeIds = normalizeSelectedAnimeIds(body.selectedAnimeIds);
+      const inviteCode = await generateUniqueInviteCode();
 
       const now = new Date();
       const room = await prisma.room.create({
         data: {
           ownerId: user.id,
           status: RoomStatus.LOBBY,
-          inviteCode: generateInviteCode(),
+          inviteCode,
           inviteVersion: 1,
           inviteExpiresAt: new Date(now.getTime() + INVITE_TTL_MS),
           answerTimerSec,
@@ -1636,10 +1708,11 @@ async function bootstrap(): Promise<void> {
         return fail<SnapshotRoom>("Invite can be regenerated only in lobby.");
       }
 
+      const inviteCode = await generateUniqueInviteCode(room.id);
       const updated = await prisma.room.update({
         where: { id: room.id },
         data: {
-          inviteCode: generateInviteCode(),
+          inviteCode,
           inviteVersion: room.inviteVersion + 1,
           inviteExpiresAt: new Date(Date.now() + INVITE_TTL_MS),
         },
@@ -1671,7 +1744,7 @@ async function bootstrap(): Promise<void> {
       const answerTimerSec = clampTimerSec(body.answerTimerSec, room.answerTimerSec);
       const revealTimerSec = clampTimerSec(body.revealTimerSec, room.revealTimerSec);
       const questionLimit = clampQuestionLimit(body.questionLimit, room.roundCount);
-      const selectedAnimeIds = normalizeSelectedAnimeIds(body.selectedAnimeIds);
+      const selectedAnimeIds = normalizeSelectedAnimeIds(body.selectedAnimeIds, true);
 
       const updated = await prisma.room.update({
         where: { id: room.id },
@@ -1762,21 +1835,19 @@ async function bootstrap(): Promise<void> {
       const inviteCode =
         typeof body.inviteCode === "string" ? body.inviteCode.trim() : "";
 
-      if (!roomId || !inviteCode) {
-        return fail<SnapshotRoom>("Room id and invite code are required.");
+      if (!inviteCode) {
+        return fail<SnapshotRoom>("Invite code is required.");
       }
 
-      const room = await findRoomById(roomId);
-      if (!room) return fail<SnapshotRoom>("Room not found.");
-      if (room.status !== RoomStatus.LOBBY) {
-        return fail<SnapshotRoom>("Game already started.");
+      const resolvedRoom = await resolveLobbyByInviteInput({
+        inviteCode,
+        roomId: roomId || undefined,
+      });
+      if (!resolvedRoom.ok) {
+        return fail<SnapshotRoom>(resolvedRoom.error);
       }
-      if (room.inviteCode !== inviteCode) {
-        return fail<SnapshotRoom>("Invite code is invalid.");
-      }
-      if (room.inviteExpiresAt.getTime() < Date.now()) {
-        return fail<SnapshotRoom>("Invite link expired.");
-      }
+
+      const room = resolvedRoom.value;
       if (room.memberships.length >= ROOM_MAX_PLAYERS) {
         return fail<SnapshotRoom>("Room is full.");
       }

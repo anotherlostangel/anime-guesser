@@ -392,7 +392,6 @@ export default function App() {
         <Multiplayer
           user={authSession.user}
           anime={dataset.anime}
-          questions={dataset.questions}
           onBack={() => navigate("/")}
           onLogout={handleLogout}
         />

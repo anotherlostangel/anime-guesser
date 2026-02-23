@@ -152,7 +152,7 @@ export async function loginAccount(input: {
 
 export async function createGuestSession(input: {
   avatarId: string;
-  roomId: string;
+  roomId?: string;
   inviteCode: string;
 }): Promise<AuthSession> {
   const envelope = await requestJson<AuthSessionEnvelope>("/api/auth/guest", {

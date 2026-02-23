@@ -863,6 +863,28 @@ body {
   gap: 14px;
 }
 
+.multiplayer__entry {
+  border: 2px solid var(--border);
+  border-radius: 16px;
+  background: #151515;
+  padding: 14px;
+  display: grid;
+  gap: 12px;
+}
+
+.multiplayer__entry-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.multiplayer__entry-join {
+  display: grid;
+  gap: 10px;
+  border-top: 2px solid var(--border);
+  padding-top: 12px;
+}
+
 .multiplayer__room-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -897,6 +919,36 @@ body {
   display: grid;
   gap: 8px;
   font-weight: 600;
+}
+
+.multiplayer__timer-grid {
+  display: grid;
+  gap: 12px;
+}
+
+.multiplayer__timer-item {
+  border: 2px solid var(--border);
+  border-radius: 12px;
+  padding: 10px;
+  background: #111111;
+  display: grid;
+  gap: 10px;
+}
+
+.multiplayer__timer-label {
+  display: grid;
+  gap: 8px;
+  font-weight: 600;
+}
+
+.multiplayer__timer-input {
+  max-width: 160px;
+}
+
+.multiplayer__presets {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .multiplayer__invites {
@@ -1315,6 +1367,7 @@ body {
   }
 
   .multiplayer__shell,
+  .multiplayer__entry-actions,
   .multiplayer__room-grid {
     grid-template-columns: 1fr;
   }
