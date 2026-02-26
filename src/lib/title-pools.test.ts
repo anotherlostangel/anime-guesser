@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import type { Dataset } from "./data";
 import { createSeededRandomIndex, pickOptions } from "./game";
+import { i18n } from "./i18n";
 import {
   buildTitleCollections,
   filterDatasetByAnimeIds,
@@ -61,6 +62,10 @@ test("buildTitleCollections creates stable non-empty buckets", () => {
   const collections = buildTitleCollections(datasetFixture.anime);
   assert.ok(collections.length > 0);
   assert.ok(collections.every((item) => item.animeIds.length > 0));
+  const labels = new Set(collections.map((item) => item.label));
+  assert.ok(labels.has(i18n.menu.collectionLatAM));
+  assert.ok(labels.has(i18n.menu.collectionCyrAL));
+  assert.ok(labels.has(i18n.menu.collectionDigit));
   const ids = new Set(collections.flatMap((item) => item.animeIds));
   assert.ok(ids.has("a1"));
   assert.ok(ids.has("a2"));

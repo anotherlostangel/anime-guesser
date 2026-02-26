@@ -1,14 +1,30 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+﻿import { useEffect, useMemo, useRef, useState } from "react";
 import type { AuthUser } from "../lib/auth";
 import type { Anime } from "../lib/data";
 import Header from "./Header";
 import AvatarImage from "./AvatarImage";
+import ProfileMenu from "./ProfileMenu";
+import RoundTimer from "./RoundTimer";
+import { i18n, interpolate } from "../lib/i18n";
+import { findFirstCorrectLeaders } from "../lib/multiplayer-stats";
+import { calcRoundSecondsLeft } from "../lib/round-timer";
+import {
+  QUICK_FRAME_DEFAULT_DURATION_MS,
+  QUICK_FRAME_MAX_DURATION_MS,
+  QUICK_FRAME_MIN_DURATION_MS,
+} from "../lib/quick-frame-mode";
+import {
+  buildMultiplayerFeedbackScopeKey,
+  clearStaleMultiplayerFeedback,
+  type MultiplayerFeedback,
+} from "../lib/multiplayer-feedback";
 import {
   type ActionResult,
   buildInvitePath,
   createRoom,
   deleteRoom,
   findMyRoom,
+  getServerSyncedNowMs,
   getMultiplayerState,
   invitePlayerDirect,
   joinRoomByDirectInvite,
@@ -18,6 +34,7 @@ import {
   listInvitedRooms,
   parseInviteSearch,
   regenerateInviteLink,
+  reportMultiplayerFrameLoaded,
   resetFinishedRoomToLobby,
   searchOnlinePlayers,
   startRoomGame,
@@ -36,16 +53,13 @@ type MultiplayerProps = {
   anime: Anime[];
   onBack: () => void;
   onLogout: () => void;
-};
-
-type Feedback = {
-  tone: "info" | "error";
-  text: string;
+  onUserUpdated: (user: AuthUser) => void;
 };
 
 const DEFAULT_ANSWER_TIMER = 15;
 const DEFAULT_REVEAL_TIMER = 6;
 const DEFAULT_QUESTION_LIMIT = 20;
+const MULTIPLAYER_TIMER_TICK_MS = 100;
 const ONLINE_SEARCH_POLL_MS = 2000;
 
 function displayLogin(user: { login: string | null; nickname: string }): string {
@@ -53,7 +67,7 @@ function displayLogin(user: { login: string | null; nickname: string }): string 
   if (login.length > 0) return login;
   const nickname = user.nickname.trim();
   if (nickname.length > 0) return nickname;
-  return "user";
+  return i18n.multiplayer.loginFallback;
 }
 
 export default function Multiplayer({
@@ -61,11 +75,14 @@ export default function Multiplayer({
   anime,
   onBack,
   onLogout,
+  onUserUpdated,
 }: MultiplayerProps) {
+  const t = i18n.multiplayer;
+  const common = i18n.common;
   const [snapshot, setSnapshot] = useState<MultiplayerState>(() =>
     getMultiplayerState()
   );
-  const [feedback, setFeedback] = useState<Feedback | null>(null);
+  const [feedback, setFeedback] = useState<MultiplayerFeedback | null>(null);
 
   const [joinInviteCode, setJoinInviteCode] = useState("");
   const [showJoinForm, setShowJoinForm] = useState(false);
@@ -81,12 +98,25 @@ export default function Multiplayer({
   }, [anime]);
 
   const myRoom = useMemo(() => findMyRoom(snapshot, user.id), [snapshot, user.id]);
+  const feedbackScopeKey = useMemo(
+    () => buildMultiplayerFeedbackScopeKey(myRoom),
+    [
+      myRoom?.id,
+      myRoom?.status,
+      myRoom?.game?.currentRound,
+      myRoom?.game?.phase,
+    ]
+  );
   const invitedRooms = useMemo(
     () => listInvitedRooms(snapshot, user.id),
     [snapshot, user.id]
   );
 
   useEffect(() => subscribeMultiplayerState(setSnapshot), []);
+
+  useEffect(() => {
+    setFeedback((prev) => clearStaleMultiplayerFeedback(prev, feedbackScopeKey));
+  }, [feedbackScopeKey]);
 
   useEffect(() => {
     if (!myRoom || myRoom.status !== "lobby" || myRoom.ownerUserId !== user.id) {
@@ -105,6 +135,7 @@ export default function Multiplayer({
         setFeedback({
           tone: "error",
           text: error instanceof Error ? error.message : String(error),
+          scopeKey: feedbackScopeKey,
         });
       }
     };
@@ -122,6 +153,7 @@ export default function Multiplayer({
     myRoom?.id,
     myRoom?.status,
     myRoom?.ownerUserId,
+    feedbackScopeKey,
     playerSearch,
     user.id,
   ]);
@@ -142,14 +174,22 @@ export default function Multiplayer({
         user,
       });
       if (result.ok) {
-        setFeedback({ tone: "info", text: "Connected by invite link." });
+        setFeedback({
+          tone: "info",
+          text: t.connectedByInvite,
+          scopeKey: feedbackScopeKey,
+        });
       } else {
-        setFeedback({ tone: "error", text: result.error });
+        setFeedback({
+          tone: "error",
+          text: result.error,
+          scopeKey: feedbackScopeKey,
+        });
       }
     })();
 
     window.history.replaceState({}, "", "/multiplayer");
-  }, [myRoom, user]);
+  }, [feedbackScopeKey, myRoom, user]);
 
   const sortedPlayers = useMemo(() => {
     if (!myRoom) return [];
@@ -176,11 +216,11 @@ export default function Multiplayer({
     : null;
 
   function setError(errorText: string) {
-    setFeedback({ tone: "error", text: errorText });
+    setFeedback({ tone: "error", text: errorText, scopeKey: feedbackScopeKey });
   }
 
   function setInfo(text: string) {
-    setFeedback({ tone: "info", text });
+    setFeedback({ tone: "info", text, scopeKey: feedbackScopeKey });
   }
 
   async function runAction<T>(
@@ -204,6 +244,8 @@ export default function Multiplayer({
         owner: user,
         answerTimerSec: DEFAULT_ANSWER_TIMER,
         revealTimerSec: DEFAULT_REVEAL_TIMER,
+        quickFrameMode: false,
+        quickFrameDurationMs: QUICK_FRAME_DEFAULT_DURATION_MS,
         questionLimit: DEFAULT_QUESTION_LIMIT,
       })
     );
@@ -215,7 +257,7 @@ export default function Multiplayer({
 
   async function handleJoinByCode() {
     if (!joinInviteCode.trim()) {
-      setError("Provide room code.");
+      setError(t.roomCodeRequired);
       return;
     }
 
@@ -230,7 +272,7 @@ export default function Multiplayer({
     }
     setJoinInviteCode("");
     setShowJoinForm(false);
-    setInfo("Joined room.");
+    setInfo(t.joinedRoom);
   }
 
   async function handleDirectJoin(roomId: string) {
@@ -243,7 +285,7 @@ export default function Multiplayer({
     if (!result.ok) {
       return;
     }
-    setInfo("Direct invite accepted.");
+    setInfo(t.directInviteAccepted);
   }
 
   async function handleLeaveRoom(room: MultiplayerRoom) {
@@ -263,7 +305,7 @@ export default function Multiplayer({
     if (!result.ok) {
       return;
     }
-    setInfo("Room deleted.");
+    setInfo(t.roomDeleted);
   }
 
   async function handleRegenerateInvite(room: MultiplayerRoom) {
@@ -279,7 +321,10 @@ export default function Multiplayer({
     setFeedback(null);
   }
 
-  async function handleInvitePlayer(room: MultiplayerRoom, targetUserId: string) {
+  async function handleInvitePlayer(
+    room: MultiplayerRoom,
+    targetUserId: string
+  ): Promise<boolean> {
     const result = await runAction(() =>
       invitePlayerDirect({
         roomId: room.id,
@@ -288,9 +333,10 @@ export default function Multiplayer({
       })
     );
     if (!result.ok) {
-      return;
+      return false;
     }
-    setInfo("Player added to direct invite list.");
+    setInfo(t.playerAddedToDirectInvites);
+    return true;
   }
 
   async function handleKick(room: MultiplayerRoom, targetUserId: string) {
@@ -304,7 +350,7 @@ export default function Multiplayer({
     if (!result.ok) {
       return;
     }
-    setInfo("Player kicked.");
+    setInfo(t.playerKicked);
   }
 
   async function handleTransferOwner(room: MultiplayerRoom, targetUserId: string) {
@@ -318,7 +364,7 @@ export default function Multiplayer({
     if (!result.ok) {
       return;
     }
-    setInfo("Ownership transferred.");
+    setInfo(t.ownershipTransferred);
   }
 
   async function handleStartGame(room: MultiplayerRoom) {
@@ -331,7 +377,7 @@ export default function Multiplayer({
     if (!result.ok) {
       return;
     }
-    setInfo("Game started.");
+    setInfo(t.gameStarted);
   }
 
   function handleSubmitAnswer(room: MultiplayerRoom, animeId: string) {
@@ -348,23 +394,48 @@ export default function Multiplayer({
     const result = await runAction(() =>
       resetFinishedRoomToLobby({
         roomId: room.id,
-        ownerUserId: user.id,
       })
     );
     if (!result.ok) {
       return;
     }
-    setInfo("Room moved back to lobby.");
+    if (result.value.status === "lobby") {
+      setInfo(t.roomMovedBackToLobby);
+      return;
+    }
+    const pending = result.value.lobbyResetRequest;
+    if (!pending) {
+      setInfo(t.roomMovedBackToLobby);
+      return;
+    }
+    if (pending.requestedByUserId === user.id) {
+      setInfo(t.backToLobbyRequested);
+      return;
+    }
+
+    const requestedBy = result.value.players.find(
+      (player) => player.userId === pending.requestedByUserId
+    );
+    const requestedByName = requestedBy ? displayLogin(requestedBy) : t.loginFallback;
+    setInfo(
+      interpolate(t.backToLobbyRequestedBy, {
+        nickname: requestedByName,
+      })
+    );
   }
 
   async function copyInvite(room: MultiplayerRoom) {
     if (typeof window === "undefined") return;
+    if (!room.invite) {
+      setError(t.inviteLinkCopyError);
+      return;
+    }
     const fullUrl = `${window.location.origin}${buildInvitePath(room)}`;
     try {
       await navigator.clipboard.writeText(fullUrl);
-      setInfo("Invite link copied.");
+      setInfo(t.inviteLinkCopied);
     } catch {
-      setError("Could not copy invite link.");
+      setError(t.inviteLinkCopyError);
     }
   }
 
@@ -372,6 +443,8 @@ export default function Multiplayer({
     room: MultiplayerRoom,
     answerTimerSec: number,
     revealTimerSec: number,
+    quickFrameMode: boolean,
+    quickFrameDurationMs: number,
     questionLimit: number,
     selectedAnimeIds: string[]
   ) {
@@ -381,6 +454,8 @@ export default function Multiplayer({
         ownerUserId: user.id,
         answerTimerSec,
         revealTimerSec,
+        quickFrameMode,
+        quickFrameDurationMs,
         questionLimit,
         selectedAnimeIds,
       })
@@ -400,6 +475,7 @@ export default function Multiplayer({
         onBack={onBack}
         onLeave={() => handleLeaveRoom(myRoom)}
         onLogout={onLogout}
+        onUserUpdated={onUserUpdated}
       />
     );
   }
@@ -412,7 +488,7 @@ export default function Multiplayer({
           className="btn btn--ghost account__home"
           onClick={onBack}
         >
-          Home
+          {common.home}
         </button>
         <div className="account__main">
           <AvatarImage
@@ -421,20 +497,21 @@ export default function Multiplayer({
           />
           <div className="account__meta">
             <strong>{displayLogin(user)}</strong>
-            <span>{user.isGuest ? "guest account" : "registered account"}</span>
+            <span>{user.isGuest ? common.guestAccount : common.registeredAccount}</span>
           </div>
         </div>
-        <button type="button" className="btn" onClick={onLogout}>
-          Logout
-        </button>
+        <div className="account__actions">
+          <ProfileMenu user={user} onUpdated={onUserUpdated} />
+          <button type="button" className="btn" onClick={onLogout}>
+            {common.logout}
+          </button>
+        </div>
       </header>
 
       <section className="panel multiplayer">
-        <div className="menu__badge">Multiplayer</div>
-        <h1 className="title">Collaborative Room</h1>
-        <p className="subtitle">
-          Closed rooms with invite links and owner controls.
-        </p>
+        <div className="menu__badge">{t.badge}</div>
+        <h1 className="title">{t.title}</h1>
+        <p className="subtitle">{t.subtitle}</p>
 
         {feedback && (
           <div
@@ -451,14 +528,14 @@ export default function Multiplayer({
         {!myRoom && (
           <>
             <div className="multiplayer__entry">
-              <h2 className="multiplayer__title">Room actions</h2>
+              <h2 className="multiplayer__title">{t.roomActionsTitle}</h2>
               <div className="multiplayer__entry-actions">
                 <button
                   type="button"
                   className="btn btn--primary"
                   onClick={handleCreateRoom}
                 >
-                  Create room
+                  {t.createRoomButton}
                 </button>
                 <button
                   type="button"
@@ -468,7 +545,7 @@ export default function Multiplayer({
                     setFeedback(null);
                   }}
                 >
-                  Join room
+                  {t.joinRoomButton}
                 </button>
               </div>
 
@@ -476,7 +553,7 @@ export default function Multiplayer({
                 <div className="multiplayer__entry-join">
                   <input
                     className="menu__input"
-                    placeholder="Room code"
+                    placeholder={t.roomCodePlaceholder}
                     value={joinInviteCode}
                     onChange={(event) => setJoinInviteCode(event.target.value)}
                   />
@@ -486,7 +563,7 @@ export default function Multiplayer({
                       className="btn btn--primary"
                       onClick={handleJoinByCode}
                     >
-                      Join
+                      {t.joinButton}
                     </button>
                     <button
                       type="button"
@@ -496,7 +573,7 @@ export default function Multiplayer({
                         setJoinInviteCode("");
                       }}
                     >
-                      Cancel
+                      {i18n.common.cancel}
                     </button>
                   </div>
                 </div>
@@ -505,19 +582,19 @@ export default function Multiplayer({
 
             {invitedRooms.length > 0 && (
               <div className="multiplayer__invites">
-                <div className="menu__label">Direct Invites</div>
+                <div className="menu__label">{t.directInvitesLabel}</div>
                 <div className="multiplayer__invite-list">
                   {invitedRooms.map((room) => (
                     <div key={room.id} className="multiplayer__invite-row">
                       <span>
-                        Room <code>{room.id}</code>
+                        {t.roomLabel} <code>{room.id}</code>
                       </span>
                       <button
                         type="button"
                         className="btn"
                         onClick={() => handleDirectJoin(room.id)}
                       >
-                        Accept
+                        {t.acceptButton}
                       </button>
                     </div>
                   ))}
@@ -543,11 +620,20 @@ export default function Multiplayer({
               handleTransferOwner(myRoom, targetUserId)
             }
             onInvitePlayer={(targetUserId) => handleInvitePlayer(myRoom, targetUserId)}
-            onSettingsChange={(answerTimerSec, revealTimerSec, questionLimit, selectedAnimeIds) =>
+            onSettingsChange={(
+              answerTimerSec,
+              revealTimerSec,
+              quickFrameMode,
+              quickFrameDurationMs,
+              questionLimit,
+              selectedAnimeIds
+            ) =>
               handleRoomSettingsChange(
                 myRoom,
                 answerTimerSec,
                 revealTimerSec,
+                quickFrameMode,
+                quickFrameDurationMs,
                 questionLimit,
                 selectedAnimeIds
               )
@@ -591,10 +677,12 @@ type LobbyViewProps = {
   onCopyInvite: () => void;
   onKick: (targetUserId: string) => void;
   onTransferOwner: (targetUserId: string) => void;
-  onInvitePlayer: (targetUserId: string) => void;
+  onInvitePlayer: (targetUserId: string) => Promise<boolean>;
   onSettingsChange: (
     answerTimerSec: number,
     revealTimerSec: number,
+    quickFrameMode: boolean,
+    quickFrameDurationMs: number,
     questionLimit: number,
     selectedAnimeIds: string[]
   ) => void;
@@ -619,7 +707,7 @@ function LobbyView({
   onInvitePlayer,
   onSettingsChange,
 }: LobbyViewProps) {
-  const invitePath = buildInvitePath(room);
+  const invitePath = isOwner && room.invite ? buildInvitePath(room) : null;
 
   const memberSet = useMemo(
     () => new Set(room.players.map((player) => player.userId)),
@@ -635,6 +723,37 @@ function LobbyView({
     const value = `${displayLogin(profile)} ${profile.nickname}`.toLowerCase();
     return value.includes(search);
   });
+  const [invitePulseUserId, setInvitePulseUserId] = useState<string | null>(null);
+  const [inviteConfirmedUserId, setInviteConfirmedUserId] = useState<string | null>(null);
+  const inviteResetTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (inviteResetTimerRef.current !== null) {
+        window.clearTimeout(inviteResetTimerRef.current);
+      }
+    };
+  }, []);
+
+  async function handleInviteClick(targetUserId: string): Promise<void> {
+    const invited = await onInvitePlayer(targetUserId);
+    if (!invited) return;
+
+    setInvitePulseUserId(targetUserId);
+    setInviteConfirmedUserId(targetUserId);
+    if (inviteResetTimerRef.current !== null) {
+      window.clearTimeout(inviteResetTimerRef.current);
+    }
+    inviteResetTimerRef.current = window.setTimeout(() => {
+      setInvitePulseUserId((current) =>
+        current === targetUserId ? null : current
+      );
+      setInviteConfirmedUserId((current) =>
+        current === targetUserId ? null : current
+      );
+      inviteResetTimerRef.current = null;
+    }, 520);
+  }
 
   function clampNumberInput(
     rawValue: string,
@@ -656,6 +775,8 @@ function LobbyView({
       onSettingsChange(
         room.settings.answerTimerSec,
         room.settings.revealTimerSec,
+        room.settings.quickFrameMode,
+        room.settings.quickFrameDurationMs,
         room.settings.questionLimit,
         next
       );
@@ -665,6 +786,8 @@ function LobbyView({
     onSettingsChange(
       room.settings.answerTimerSec,
       room.settings.revealTimerSec,
+      room.settings.quickFrameMode,
+      room.settings.quickFrameDurationMs,
       room.settings.questionLimit,
       [...current, animeId]
     );
@@ -675,6 +798,8 @@ function LobbyView({
     onSettingsChange(
       room.settings.answerTimerSec,
       room.settings.revealTimerSec,
+      room.settings.quickFrameMode,
+      room.settings.quickFrameDurationMs,
       room.settings.questionLimit,
       allAnime.map((item) => item.id)
     );
@@ -685,6 +810,8 @@ function LobbyView({
     onSettingsChange(
       room.settings.answerTimerSec,
       room.settings.revealTimerSec,
+      room.settings.quickFrameMode,
+      room.settings.quickFrameDurationMs,
       room.settings.questionLimit,
       []
     );
@@ -692,34 +819,36 @@ function LobbyView({
 
   return (
     <div className="multiplayer__room">
-      <div className="multiplayer__card">
-        <div className="menu__label">Invite Link</div>
-        <div className="multiplayer__invite-url">
-          <code>{invitePath}</code>
-        </div>
-        <div className="multiplayer__actions">
-          <button type="button" className="btn" onClick={onCopyInvite}>
-            Copy
-          </button>
-          {isOwner && (
-            <button type="button" className="btn" onClick={onRegenerateInvite}>
-              Regenerate
+      {isOwner && room.invite && invitePath && (
+        <div className="multiplayer__card">
+          <div className="menu__label">{i18n.multiplayer.inviteLinkLabel}</div>
+          <div className="multiplayer__invite-url">
+            <code>{invitePath}</code>
+          </div>
+          <div className="multiplayer__actions">
+            <button type="button" className="btn" onClick={onCopyInvite}>
+              {i18n.common.copy}
             </button>
-          )}
+            <button type="button" className="btn" onClick={onRegenerateInvite}>
+              {i18n.multiplayer.regenerateButton}
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
       <div className="multiplayer__row">
+        {isOwner && room.invite && (
+          <span>
+            {i18n.multiplayer.inviteCodeLabel}: <code>{room.invite.code}</code>
+          </span>
+        )}
         <span>
-          Invite code: <code>{room.invite.code}</code>
-        </span>
-        <span>
-          Owner:{" "}
+          {i18n.multiplayer.ownerLabel}:{" "}
           <strong>
             {displayLogin(
               room.players.find((player) => player.userId === room.ownerUserId) ?? {
                 login: null,
-                nickname: "unknown",
+                nickname: i18n.multiplayer.unknownOwner,
               }
             )}
           </strong>
@@ -727,11 +856,11 @@ function LobbyView({
       </div>
 
       <div className="multiplayer__card">
-        <div className="menu__label">Room Timers</div>
+        <div className="menu__label">{i18n.multiplayer.roomTimersLabel}</div>
         <div className="multiplayer__timer-grid">
           <div className="multiplayer__timer-item">
             <label className="multiplayer__timer-label">
-              <span>Answer (sec)</span>
+              <span>{i18n.multiplayer.answerTimerLabel}</span>
               <input
                 type="number"
                 min={1}
@@ -748,6 +877,8 @@ function LobbyView({
                       room.settings.answerTimerSec
                     ),
                     room.settings.revealTimerSec,
+                    room.settings.quickFrameMode,
+                    room.settings.quickFrameDurationMs,
                     room.settings.questionLimit,
                     room.settings.selectedAnimeIds
                   )
@@ -765,13 +896,15 @@ function LobbyView({
                     onSettingsChange(
                       preset,
                       room.settings.revealTimerSec,
+                      room.settings.quickFrameMode,
+                      room.settings.quickFrameDurationMs,
                       room.settings.questionLimit,
                       room.settings.selectedAnimeIds
                     )
                   }
                   disabled={!isOwner}
                 >
-                  {preset}s
+                  {`${preset}${i18n.roundTimer.suffixSec}`}
                 </button>
               ))}
             </div>
@@ -779,7 +912,7 @@ function LobbyView({
 
           <div className="multiplayer__timer-item">
             <label className="multiplayer__timer-label">
-              <span>Reveal (sec)</span>
+              <span>{i18n.multiplayer.revealTimerLabel}</span>
               <input
                 type="number"
                 min={1}
@@ -796,6 +929,8 @@ function LobbyView({
                       60,
                       room.settings.revealTimerSec
                     ),
+                    room.settings.quickFrameMode,
+                    room.settings.quickFrameDurationMs,
                     room.settings.questionLimit,
                     room.settings.selectedAnimeIds
                   )
@@ -813,13 +948,15 @@ function LobbyView({
                     onSettingsChange(
                       room.settings.answerTimerSec,
                       preset,
+                      room.settings.quickFrameMode,
+                      room.settings.quickFrameDurationMs,
                       room.settings.questionLimit,
                       room.settings.selectedAnimeIds
                     )
                   }
                   disabled={!isOwner}
                 >
-                  {preset}s
+                  {`${preset}${i18n.roundTimer.suffixSec}`}
                 </button>
               ))}
             </div>
@@ -827,7 +964,7 @@ function LobbyView({
 
           <div className="multiplayer__timer-item">
             <label className="multiplayer__timer-label">
-              <span>Rounds</span>
+              <span>{i18n.multiplayer.roundsLabel}</span>
               <input
                 type="number"
                 min={1}
@@ -839,6 +976,8 @@ function LobbyView({
                   onSettingsChange(
                     room.settings.answerTimerSec,
                     room.settings.revealTimerSec,
+                    room.settings.quickFrameMode,
+                    room.settings.quickFrameDurationMs,
                     clampNumberInput(
                       event.target.value,
                       1,
@@ -861,6 +1000,8 @@ function LobbyView({
                     onSettingsChange(
                       room.settings.answerTimerSec,
                       room.settings.revealTimerSec,
+                      room.settings.quickFrameMode,
+                      room.settings.quickFrameDurationMs,
                       preset,
                       room.settings.selectedAnimeIds
                     )
@@ -872,15 +1013,85 @@ function LobbyView({
               ))}
             </div>
           </div>
+
+          <div className="multiplayer__timer-item">
+            <label className="multiplayer__timer-label">
+              <span>{i18n.multiplayer.quickFrameModeLabel}</span>
+              <input
+                type="checkbox"
+                checked={room.settings.quickFrameMode}
+                onChange={(event) =>
+                  onSettingsChange(
+                    room.settings.answerTimerSec,
+                    room.settings.revealTimerSec,
+                    event.target.checked,
+                    room.settings.quickFrameDurationMs,
+                    room.settings.questionLimit,
+                    room.settings.selectedAnimeIds
+                  )
+                }
+                disabled={!isOwner}
+              />
+            </label>
+            <label className="multiplayer__timer-label">
+              <span>{i18n.multiplayer.quickFrameDurationLabel}</span>
+              <input
+                type="number"
+                min={QUICK_FRAME_MIN_DURATION_MS}
+                max={QUICK_FRAME_MAX_DURATION_MS}
+                step={10}
+                className="menu__input multiplayer__timer-input"
+                value={room.settings.quickFrameDurationMs}
+                onChange={(event) =>
+                  onSettingsChange(
+                    room.settings.answerTimerSec,
+                    room.settings.revealTimerSec,
+                    room.settings.quickFrameMode,
+                    clampNumberInput(
+                      event.target.value,
+                      QUICK_FRAME_MIN_DURATION_MS,
+                      QUICK_FRAME_MAX_DURATION_MS,
+                      room.settings.quickFrameDurationMs
+                    ),
+                    room.settings.questionLimit,
+                    room.settings.selectedAnimeIds
+                  )
+                }
+                disabled={!isOwner || !room.settings.quickFrameMode}
+              />
+            </label>
+            <div className="multiplayer__presets">
+              {[250, 350, 500].map((preset) => (
+                <button
+                  key={`quick-frame-${preset}`}
+                  type="button"
+                  className="chip"
+                  onClick={() =>
+                    onSettingsChange(
+                      room.settings.answerTimerSec,
+                      room.settings.revealTimerSec,
+                      room.settings.quickFrameMode,
+                      preset,
+                      room.settings.questionLimit,
+                      room.settings.selectedAnimeIds
+                    )
+                  }
+                  disabled={!isOwner || !room.settings.quickFrameMode}
+                >
+                  {`${preset}${i18n.multiplayer.quickFrameDurationSuffix}`}
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
         <div className="multiplayer__actions">
           {isOwner && (
             <>
               <button type="button" className="chip" onClick={selectAllAnimeInRoom}>
-                Select all
+                {i18n.multiplayer.selectAllButton}
               </button>
               <button type="button" className="chip" onClick={deselectAllAnimeInRoom}>
-                Deselect all
+                {i18n.multiplayer.deselectAllButton}
               </button>
             </>
           )}
@@ -900,13 +1111,13 @@ function LobbyView({
         </div>
         {isOwner && (
           <button type="button" className="btn btn--primary" onClick={onStart}>
-            Start game
+            {i18n.multiplayer.startGameButton}
           </button>
         )}
       </div>
 
       <div className="multiplayer__card">
-        <div className="menu__label">Players ({room.players.length}/99)</div>
+        <div className="menu__label">{interpolate(i18n.multiplayer.playersLabel, { count: room.players.length })}</div>
         <div className="multiplayer__players">
           {room.players.map((player) => (
             <PlayerRow
@@ -923,12 +1134,12 @@ function LobbyView({
 
       {isOwner && (
         <div className="multiplayer__card">
-          <div className="menu__label">Invite via Search</div>
+          <div className="menu__label">{i18n.multiplayer.inviteSearchLabel}</div>
           <input
             className="menu__input menu__input--search"
             value={playerSearch}
             onChange={(event) => setPlayerSearch(event.target.value)}
-            placeholder="Login"
+            placeholder={i18n.multiplayer.loginPlaceholder}
           />
           <div className="multiplayer__search-results">
             {inviteCandidates.slice(0, 12).map((profile) => (
@@ -939,15 +1150,23 @@ function LobbyView({
                 </div>
                 <button
                   type="button"
-                  className="btn"
-                  onClick={() => onInvitePlayer(profile.userId)}
+                  className={
+                    profile.userId === invitePulseUserId
+                      ? "btn multiplayer__invite-btn multiplayer__invite-btn--pulse"
+                      : "btn multiplayer__invite-btn"
+                  }
+                  onClick={() => {
+                    void handleInviteClick(profile.userId);
+                  }}
                 >
-                  Invite
+                  {profile.userId === inviteConfirmedUserId
+                    ? i18n.multiplayer.inviteSentButton
+                    : i18n.multiplayer.inviteButton}
                 </button>
               </div>
             ))}
             {inviteCandidates.length === 0 && (
-              <div className="menu__hint">No matching users found.</div>
+              <div className="menu__hint">{i18n.multiplayer.noMatchingUsers}</div>
             )}
           </div>
         </div>
@@ -955,15 +1174,15 @@ function LobbyView({
 
       <div className="multiplayer__actions">
         <button type="button" className="btn btn--ghost" onClick={onBack}>
-          Home
+          {i18n.common.home}
         </button>
         {isOwner ? (
           <button type="button" className="btn" onClick={onDelete}>
-            Delete room
+            {i18n.multiplayer.deleteRoomButton}
           </button>
         ) : (
           <button type="button" className="btn" onClick={onLeave}>
-            Leave room
+            {i18n.multiplayer.leaveRoomButton}
           </button>
         )}
       </div>
@@ -993,18 +1212,18 @@ function PlayerRow({
         <div>
           <div className="multiplayer__player-name">
             {displayLogin(player)}
-            {isOwner && <span className="multiplayer__owner-tag">owner</span>}
+            {isOwner && <span className="multiplayer__owner-tag">{i18n.multiplayer.ownerTag}</span>}
           </div>
-          <div className="menu__hint">{player.login ? "registered" : "guest"}</div>
+          <div className="menu__hint">{player.login ? i18n.multiplayer.registered : i18n.multiplayer.guest}</div>
         </div>
       </div>
       {canModerate && (
         <div className="multiplayer__row-actions">
           <button type="button" className="chip" onClick={onTransfer}>
-            Transfer owner
+            {i18n.multiplayer.transferOwnerButton}
           </button>
           <button type="button" className="chip" onClick={onKick}>
-            Kick
+            {i18n.multiplayer.kickButton}
           </button>
         </div>
       )}
@@ -1023,6 +1242,7 @@ type GameViewProps = {
   onBack: () => void;
   onLeave: () => void;
   onLogout: () => void;
+  onUserUpdated: (user: AuthUser) => void;
 };
 
 function GameView({
@@ -1036,9 +1256,60 @@ function GameView({
   onBack,
   onLeave,
   onLogout,
+  onUserUpdated,
 }: GameViewProps) {
   const game = room.game;
   if (!game) return null;
+  const [nowMs, setNowMs] = useState(() => getServerSyncedNowMs());
+  const [frameStatus, setFrameStatus] = useState<"loading" | "ready" | "error">("loading");
+  const [frameSrc, setFrameSrc] = useState<string | null>(null);
+
+  useEffect(() => {
+    const timerId = window.setInterval(() => {
+      setNowMs(getServerSyncedNowMs());
+    }, MULTIPLAYER_TIMER_TICK_MS);
+    return () => window.clearInterval(timerId);
+  }, []);
+
+  useEffect(() => {
+    setNowMs(getServerSyncedNowMs());
+  }, [game.phase, game.answerDeadlineAt, game.frameShowAt, game.frameHideAt]);
+
+  useEffect(() => {
+    if (!currentRound.questionImage) {
+      setFrameStatus("error");
+      setFrameSrc(null);
+      return;
+    }
+
+    let active = true;
+    const image = new Image();
+    setFrameStatus("loading");
+    setFrameSrc(null);
+    image.decoding = "async";
+    image.onload = () => {
+      if (!active) return;
+      setFrameStatus("ready");
+      setFrameSrc(currentRound.questionImage);
+      reportMultiplayerFrameLoaded({
+        roomId: room.id,
+        questionId: currentRound.questionId,
+      });
+    };
+    image.onerror = () => {
+      if (!active) return;
+      setFrameStatus("error");
+      setFrameSrc(null);
+    };
+    image.src = currentRound.questionImage;
+
+    return () => {
+      active = false;
+      image.onload = null;
+      image.onerror = null;
+      image.src = "";
+    };
+  }, [currentRound.questionId, currentRound.questionImage, room.id]);
 
   const answeredCount = room.players.reduce(
     (count, player) => count + (game.responses[player.userId] ? 1 : 0),
@@ -1059,8 +1330,30 @@ function GameView({
     myAnswered > 0 ? Math.round((myCorrect / myAnswered) * 100) : 0;
   const pauseSecondsLeft =
     game.isPaused && game.pauseUntilAt
-      ? Math.max(0, Math.ceil((game.pauseUntilAt - Date.now()) / 1000))
+      ? Math.max(0, Math.ceil((game.pauseUntilAt - nowMs) / 1000))
       : 0;
+  const answerTimerPhase =
+    game.phase !== "answering"
+      ? "result"
+      : game.answerDeadlineAt === null
+        ? "loading"
+        : "answering";
+  const answerSecondsLeft =
+    game.phase !== "answering"
+      ? 0
+      : game.answerDeadlineAt === null
+      ? room.settings.answerTimerSec
+      : calcRoundSecondsLeft(game.answerDeadlineAt, nowMs);
+  const myRevealAnswer = game.revealResponses[userId] ?? null;
+  const quickFrameVisible =
+    !game.quickFrameMode ||
+    (game.frameShowAt !== null &&
+      nowMs >= game.frameShowAt &&
+      (game.frameHideAt === null || nowMs < game.frameHideAt));
+  const hasQuickFrameStarted =
+    !game.quickFrameMode ||
+    (game.frameShowAt !== null && nowMs >= game.frameShowAt);
+  const showFrame = frameStatus === "ready" && frameSrc !== null && quickFrameVisible;
 
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
@@ -1068,6 +1361,7 @@ function GameView({
       if (target && ["INPUT", "TEXTAREA"].includes(target.tagName)) return;
       if (game.phase !== "answering") return;
       if (game.isPaused) return;
+      if (!hasQuickFrameStarted) return;
       if (myAnswerAnimeId !== null) return;
 
       let index = -1;
@@ -1106,7 +1400,14 @@ function GameView({
 
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [game.phase, game.isPaused, myAnswerAnimeId, currentRound.optionAnimeIds, onSelect]);
+  }, [
+    game.phase,
+    game.isPaused,
+    hasQuickFrameStarted,
+    myAnswerAnimeId,
+    currentRound.optionAnimeIds,
+    onSelect,
+  ]);
 
   return (
     <section className="game multiplayer-game">
@@ -1119,27 +1420,34 @@ function GameView({
             sessionLength={game.rounds.length}
           />
           <div className="multiplayer-game__round">
-            <div>Round {game.currentRound + 1}</div>
+            <div>{interpolate(i18n.multiplayer.roundLabel, { round: game.currentRound + 1 })}</div>
             <div className="menu__hint">
-              Answers {answeredCount}/{room.players.length}
+              {interpolate(i18n.multiplayer.answersLabel, { answered: answeredCount, total: room.players.length })}
             </div>
             {game.isPaused && (
               <div className="menu__hint">
-                Paused for owner reconnect: {pauseSecondsLeft}s
+                {interpolate(i18n.multiplayer.pausedOwnerReconnect, { seconds: pauseSecondsLeft })}
               </div>
             )}
           </div>
           <button type="button" className="btn game__exit" onClick={onLeave}>
-            Leave room
+            {i18n.multiplayer.leaveRoomButton}
           </button>
         </aside>
 
         <div className="game__main">
           <div className="game__frame" aria-live="polite">
-            {currentRound.questionImage ? (
-              <img src={currentRound.questionImage} alt="Anime frame" loading="eager" />
-            ) : (
-              <div className="game__frame-loader">Frame not found.</div>
+            {showFrame ? (
+              <img src={frameSrc} alt={i18n.multiplayer.frameAlt} loading="eager" />
+            ) : null}
+            {frameStatus === "loading" && (
+              <div className="game__frame-loader">{i18n.game.frameLoading}</div>
+            )}
+            {frameStatus === "error" && (
+              <div className="game__frame-loader">{i18n.multiplayer.frameNotFound}</div>
+            )}
+            {frameStatus === "ready" && !showFrame && (
+              <div className="game__frame-hidden" aria-hidden="true" />
             )}
           </div>
 
@@ -1149,13 +1457,12 @@ function GameView({
                 const anime = animeById.get(optionAnimeId);
                 const title = anime?.titleRu ?? optionAnimeId;
                 const isSelected = myAnswerAnimeId === optionAnimeId;
-                const isCorrect = optionAnimeId === currentRound.correctAnimeId;
 
                 let stateClass = "";
                 if (game.phase === "reveal" || game.phase === "finished") {
-                  if (isCorrect) {
+                  if (isSelected && myRevealAnswer?.isCorrect === true) {
                     stateClass = "option option--correct";
-                  } else if (isSelected && !isCorrect) {
+                  } else if (isSelected && myRevealAnswer?.isCorrect === false) {
                     stateClass = "option option--wrong";
                   } else {
                     stateClass = "option";
@@ -1175,6 +1482,7 @@ function GameView({
                     disabled={
                       game.phase !== "answering" ||
                       game.isPaused ||
+                      !hasQuickFrameStarted ||
                       myAnswerAnimeId !== null
                     }
                   >
@@ -1196,7 +1504,7 @@ function GameView({
               className="btn btn--ghost multiplayer-game__account-btn"
               onClick={onBack}
             >
-              Home
+              {i18n.common.home}
             </button>
             <div className="multiplayer-game__account-main">
               <AvatarImage
@@ -1206,9 +1514,9 @@ function GameView({
               <div className="multiplayer-game__account-meta">
                 <strong>{displayLogin(user)}</strong>
                 {room.ownerUserId === userId && (
-                  <span className="multiplayer-game__owner-label">Lobby owner</span>
+                  <span className="multiplayer-game__owner-label">{i18n.multiplayer.lobbyOwnerLabel}</span>
                 )}
-                <span className="multiplayer-game__account-score">Score: {myScore}</span>
+                <span className="multiplayer-game__account-score">{interpolate(i18n.multiplayer.scoreLabel, { score: myScore })}</span>
               </div>
             </div>
             <button
@@ -1216,9 +1524,15 @@ function GameView({
               className="btn multiplayer-game__account-btn"
               onClick={onLogout}
             >
-              Logout
+              {i18n.common.logout}
             </button>
+            <ProfileMenu user={user} onUpdated={onUserUpdated} />
           </div>
+          <RoundTimer
+            phase={answerTimerPhase}
+            secondsLeft={answerSecondsLeft}
+            totalSeconds={room.settings.answerTimerSec}
+          />
         </aside>
       </div>
     </section>
@@ -1245,36 +1559,63 @@ function FinishedView({
   onReset,
 }: FinishedViewProps) {
   const isOwner = room.ownerUserId === user.id;
+  const firstCorrectLeaders = findFirstCorrectLeaders(
+    sortedPlayers.map((player) => ({
+      userId: player.userId,
+      firstCorrect: player.firstCorrect ?? 0,
+    }))
+  );
+  const leaderNames = firstCorrectLeaders.leaderUserIds
+    .map((userId) => {
+      const player = sortedPlayers.find((entry) => entry.userId === userId);
+      return player ? displayLogin(player) : userId;
+    })
+    .join(", ");
+  const firstCorrectLeaderText =
+    firstCorrectLeaders.count > 0
+      ? interpolate(i18n.multiplayer.firstCorrectLeaderValue, {
+          leaders: leaderNames,
+          count: firstCorrectLeaders.count,
+        })
+      : i18n.multiplayer.firstCorrectLeaderNone;
+
   return (
     <div className="multiplayer__finished">
-      <h2 className="multiplayer__title">Match finished</h2>
+      <h2 className="multiplayer__title">{i18n.multiplayer.matchFinishedTitle}</h2>
+      <div className="multiplayer__metric">
+        <span className="menu__label">{i18n.multiplayer.firstCorrectLeaderLabel}</span>
+        <strong>{firstCorrectLeaderText}</strong>
+      </div>
       <div className="multiplayer__leaderboard">
         {sortedPlayers.map((player, index) => (
           <div key={player.userId} className="multiplayer__leaderboard-row">
             <span>#{index + 1}</span>
             <AvatarImage avatarId={player.avatarId} />
             <span>{displayLogin(player)}</span>
-            <span>{player.score} pts</span>
+            <span className="multiplayer__leaderboard-first-correct">
+              {interpolate(i18n.multiplayer.firstCorrectCount, {
+                count: player.firstCorrect ?? 0,
+              })}
+            </span>
+            <span>{player.score} {i18n.multiplayer.pointsShort}</span>
           </div>
         ))}
       </div>
 
       <div className="multiplayer__actions">
         <button type="button" className="btn btn--ghost" onClick={onBack}>
-          Home
+          {i18n.common.home}
+        </button>
+        <button type="button" className="btn" onClick={onReset}>
+          {i18n.multiplayer.backToLobbyButton}
         </button>
         {isOwner ? (
-          <>
-            <button type="button" className="btn" onClick={onReset}>
-              Back to lobby
-            </button>
-            <button type="button" className="btn" onClick={onDelete}>
-              Delete room
-            </button>
-          </>
+          <button type="button" className="btn" onClick={onDelete}>
+            {i18n.multiplayer.deleteRoomButton}
+          </button>
         ) : (
           <button type="button" className="btn" onClick={onLeave}>
-            Leave room
+            {i18n.multiplayer.leaveRoomButton}
           </button>
         )}
       </div>
@@ -1307,7 +1648,7 @@ type VotesPreviewProps = {
 
 function VotesPreview({ voters }: VotesPreviewProps) {
   if (voters.length === 0) {
-    return <span className="multiplayer__votes-empty">No votes</span>;
+    return <span className="multiplayer__votes-empty">{i18n.multiplayer.noVotes}</span>;
   }
 
   const visible = voters.slice(0, 4);
@@ -1335,3 +1676,4 @@ function VotesPreview({ voters }: VotesPreviewProps) {
     </span>
   );
 }
+

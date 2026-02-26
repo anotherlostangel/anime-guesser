@@ -1,4 +1,4 @@
-﻿import { useEffect, useMemo, useRef, useState } from "react";
+﻿import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Anime, Question } from "../lib/data";
 import Header from "./Header";
 import OptionButtons from "./OptionButtons";
@@ -25,19 +25,24 @@ import {
   type SessionStatsState,
 } from "../lib/session-stats";
 import { isCorrectAnswerId } from "../lib/answer-check";
+import {
+  type FrameLoadStatus,
+} from "../lib/round-timer";
+import { getQuickFrameHideDelayMs } from "../lib/quick-frame-mode";
+import { i18n } from "../lib/i18n";
 
 type GameProps = {
   anime: Anime[];
   questions: Question[];
   sessionLength: number | null;
   selectedAnimeIds: string[];
+  quickFrameMode: boolean;
+  quickFrameDurationMs: number;
   resumeSession: StoredSession | null;
   onComplete: (result: SessionResult) => void;
   onExit: (result: SessionResult) => void;
 };
 export type { SessionResult } from "../lib/session-stats";
-
-type FrameLoadStatus = "loading" | "ready" | "error";
 
 const MAX_FRAME_AUTO_RETRIES = 1;
 const FRAME_RETRY_DELAY_MS = 220;
@@ -47,10 +52,13 @@ export default function Game({
   questions,
   sessionLength,
   selectedAnimeIds,
+  quickFrameMode,
+  quickFrameDurationMs,
   resumeSession,
   onComplete,
   onExit,
 }: GameProps) {
+  const t = i18n.game;
   const questionCount = questions.length;
   const [deckSeed, setDeckSeed] = useState<number>(
     resumeSession?.deckSeed ?? makeSeed()
@@ -68,6 +76,8 @@ export default function Game({
     })
   );
   const activeSessionLength = resumeSession?.sessionLength ?? sessionLength;
+  const activeQuickFrameDurationMs =
+    resumeSession?.quickFrameDurationMs ?? quickFrameDurationMs;
   const animeIds = useMemo(() => anime.map((item) => item.id), [anime]);
   const questionAnimeIds = useMemo(
     () => questions.map((item) => item.correctAnimeId),
@@ -106,19 +116,81 @@ export default function Game({
   const [showResult, setShowResult] = useState(false);
   const [frameStatus, setFrameStatus] = useState<FrameLoadStatus>("loading");
   const [frameSrc, setFrameSrc] = useState<string | null>(null);
+  const [isFrameHidden, setIsFrameHidden] = useState(false);
   const [frameRetryTick, setFrameRetryTick] = useState(0);
   const [frameError, setFrameError] = useState<string | null>(null);
 
   const frameContainerRef = useRef<HTMLDivElement | null>(null);
   const frameLoadSeqRef = useRef(0);
+  const frameHideTimerRef = useRef<number | null>(null);
+  const frameHideRafRef = useRef<number | null>(null);
   const questionShownAtRef = useRef<number>(performance.now());
   const debugFrames = useMemo(() => isFrameDebugEnabled(), []);
+  const hideDelayMs = useMemo(
+    () => getQuickFrameHideDelayMs(quickFrameMode, activeQuickFrameDurationMs),
+    [activeQuickFrameDurationMs, quickFrameMode]
+  );
+
+  const clearFrameAutoHide = useCallback(() => {
+    if (frameHideRafRef.current !== null) {
+      window.cancelAnimationFrame(frameHideRafRef.current);
+      frameHideRafRef.current = null;
+    }
+    if (frameHideTimerRef.current !== null) {
+      window.clearTimeout(frameHideTimerRef.current);
+      frameHideTimerRef.current = null;
+    }
+  }, []);
 
   const score = stats.score;
   const streak = stats.streak;
   const answered = stats.answered;
   const correct = stats.correct;
   const accuracy = computeAccuracyPercent(correct, answered);
+  const selectedIsCorrect =
+    showResult && selectedId !== null && question
+      ? isCorrectAnswerId(selectedId, question.correctAnimeId)
+      : null;
+
+  const finalizeAnswer = useCallback(
+    (animeId: string) => {
+      if (showResult || !question) return;
+      setShowOptions(true);
+      setSelectedId(animeId);
+      setShowResult(true);
+
+      if (isCorrectAnswerId(animeId, question.correctAnimeId)) {
+        addSeenId(question.id);
+      }
+
+      const elapsedMs = Math.max(
+        0,
+        Math.round(performance.now() - questionShownAtRef.current)
+      );
+      const selectedTitle = animeById.get(animeId)?.titleRu ?? animeId;
+      const correctTitle =
+        animeById.get(question.correctAnimeId)?.titleRu ?? question.correctAnimeId;
+
+      setStats((prev) =>
+        applySessionAnswer(prev, {
+          questionId: question.id,
+          correctAnimeId: question.correctAnimeId,
+          correctTitle,
+          selectedAnimeId: animeId,
+          selectedTitle,
+          elapsedMs,
+        })
+      );
+    },
+    [animeById, question, showResult]
+  );
+
+  const handleSelect = useCallback(
+    (animeId: string) => {
+      finalizeAnswer(animeId);
+    },
+    [finalizeAnswer]
+  );
 
   useEffect(() => {
     if (!question) return;
@@ -140,9 +212,9 @@ export default function Game({
   }, [question?.id, animeIds, animeById]);
 
   useEffect(() => {
-    if (!question) return;
-    questionShownAtRef.current = performance.now();
-  }, [question?.id]);
+    setIsFrameHidden(false);
+    clearFrameAutoHide();
+  }, [clearFrameAutoHide, question?.id]);
 
   useEffect(() => {
     if (!question) return;
@@ -157,6 +229,7 @@ export default function Game({
 
     setFrameStatus("loading");
     setFrameSrc(null);
+    setIsFrameHidden(false);
     setFrameError(null);
 
     const disposeImage = () => {
@@ -170,6 +243,7 @@ export default function Game({
 
     const loadWithAttempt = (attempt: number) => {
       if (!active || frameLoadSeqRef.current !== sequenceId) return;
+      clearFrameAutoHide();
       const requestUrl = buildFrameRequestUrl(question.image, attempt);
       frameDebugLog(debugFrames, "request", {
         questionId: question.id,
@@ -214,7 +288,30 @@ export default function Game({
         const container = frameContainerRef.current;
         setFrameSrc(requestUrl);
         setFrameStatus("ready");
+        setIsFrameHidden(false);
         setFrameError(null);
+        questionShownAtRef.current = performance.now();
+
+        if (hideDelayMs !== null) {
+          const scheduleHide = () => {
+            if (!active || frameLoadSeqRef.current !== sequenceId) return;
+            frameHideTimerRef.current = window.setTimeout(() => {
+              if (!active || frameLoadSeqRef.current !== sequenceId) return;
+              setIsFrameHidden(true);
+              frameHideTimerRef.current = null;
+            }, hideDelayMs);
+          };
+
+          if (typeof window.requestAnimationFrame === "function") {
+            frameHideRafRef.current = window.requestAnimationFrame(() => {
+              frameHideRafRef.current = null;
+              scheduleHide();
+            });
+          } else {
+            scheduleHide();
+          }
+        }
+
         frameDebugLog(debugFrames, "onload", {
           questionId: question.id,
           requestUrl,
@@ -249,7 +346,8 @@ export default function Game({
         }
         setFrameStatus("error");
         setFrameSrc(null);
-        setFrameError("Не удалось загрузить кадр.");
+        setIsFrameHidden(false);
+        setFrameError(t.frameLoadError);
       };
 
       image.onabort = () => {
@@ -270,6 +368,7 @@ export default function Game({
     return () => {
       active = false;
       probeController?.abort();
+      clearFrameAutoHide();
       if (retryTimerId !== null) {
         window.clearTimeout(retryTimerId);
       }
@@ -279,7 +378,7 @@ export default function Game({
         sequenceId,
       });
     };
-  }, [debugFrames, frameRetryTick, question?.id]);
+  }, [clearFrameAutoHide, debugFrames, frameRetryTick, hideDelayMs, question?.id]);
 
   useEffect(() => {
     saveSession({
@@ -295,6 +394,8 @@ export default function Game({
       recentAnswers: stats.recentAnswers,
       sessionLength: activeSessionLength,
       selectedAnimeIds,
+      quickFrameMode,
+      quickFrameDurationMs: activeQuickFrameDurationMs,
       questionsCount: questionCount,
     });
   }, [
@@ -309,6 +410,8 @@ export default function Game({
     stats.recentAnswers,
     activeSessionLength,
     selectedAnimeIds,
+    quickFrameMode,
+    activeQuickFrameDurationMs,
     questionCount,
   ]);
 
@@ -360,40 +463,12 @@ export default function Game({
   if (!question) {
     return (
       <section className="panel">
-        <h2 className="title">Нет вопросов</h2>
-        <p>Проверьте, что /public/data/questions.json заполнен.</p>
+        <h2 className="title">{t.noQuestionsTitle}</h2>
+        <p>{t.noQuestionsHint}</p>
         <button type="button" className="btn" onClick={() => clearSession()}>
-          Сбросить сессию
+          {t.resetSession}
         </button>
       </section>
-    );
-  }
-
-  function handleSelect(animeId: string) {
-    if (showResult) return;
-    setSelectedId(animeId);
-    setShowResult(true);
-    if (isCorrectAnswerId(animeId, question.correctAnimeId)) {
-      addSeenId(question.id);
-    }
-
-    const elapsedMs = Math.max(
-      0,
-      Math.round(performance.now() - questionShownAtRef.current)
-    );
-    const selectedTitle = animeById.get(animeId)?.titleRu ?? animeId;
-    const correctTitle =
-      animeById.get(question.correctAnimeId)?.titleRu ?? question.correctAnimeId;
-
-    setStats((prev) =>
-      applySessionAnswer(prev, {
-        questionId: question.id,
-        correctAnimeId: question.correctAnimeId,
-        correctTitle,
-        selectedAnimeId: animeId,
-        selectedTitle,
-        elapsedMs,
-      })
     );
   }
 
@@ -437,25 +512,30 @@ export default function Game({
             className="btn btn--ghost game__exit"
             onClick={handleExitSession}
           >
-            Выйти
+            {t.exitButton}
           </button>
         </aside>
 
         <div className="game__main">
           <div className="game__frame" aria-live="polite" ref={frameContainerRef}>
-            {frameStatus === "ready" && frameSrc ? (
-              <img src={frameSrc} alt="Кадр из аниме" loading="eager" />
+            {frameStatus === "ready" && frameSrc && !isFrameHidden ? (
+              <img src={frameSrc} alt={t.frameAlt} loading="eager" />
             ) : null}
+            {frameStatus === "ready" && frameSrc && isFrameHidden && (
+              <div className="game__frame-hidden" role="status">
+                {t.frameHidden}
+              </div>
+            )}
             {frameStatus === "loading" && (
               <div className="game__frame-loader" role="status">
-                Загрузка кадра…
+                {t.frameLoading}
               </div>
             )}
             {frameStatus === "error" && (
               <div className="game__frame-error" role="status">
-                <p>{frameError ?? "Не удалось загрузить кадр."}</p>
+                <p>{frameError ?? t.frameLoadError}</p>
                 <button type="button" className="btn" onClick={handleRetryFrame}>
-                  Повторить
+                  {t.retryButton}
                 </button>
               </div>
             )}
@@ -469,7 +549,7 @@ export default function Game({
                 onClick={() => setShowOptions(true)}
                 disabled={frameStatus !== "ready"}
               >
-                {frameStatus === "loading" ? "Загрузка кадра…" : "Показать варианты"}
+                {frameStatus === "loading" ? t.frameLoading : t.revealOptions}
               </button>
             )}
 
@@ -479,12 +559,10 @@ export default function Game({
                 onSelect={handleSelect}
                 disabled={showResult}
                 selectedId={selectedId}
-                correctId={question.correctAnimeId}
+                selectedIsCorrect={selectedIsCorrect}
                 showResult={showResult}
               />
             )}
-
-            {showResult && selectedId !== question.correctAnimeId && null}
 
           </div>
         </div>
@@ -494,13 +572,13 @@ export default function Game({
             className="game__next-button"
             onClick={handleNext}
             disabled={!showResult}
-            aria-label="Следующий"
+            aria-label={t.nextAria}
           >
             &gt;
           </button>
         </div>
-        <div className="game__spacer-right" aria-hidden="true" />
       </div>
     </section>
   );
 }
+

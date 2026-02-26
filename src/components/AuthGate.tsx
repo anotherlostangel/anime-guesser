@@ -7,7 +7,13 @@ import {
   suggestAvatarForLogin,
   type AuthSession,
 } from "../lib/auth";
+import {
+  avatarUploadLimitKb,
+  readAvatarFileAsDataUrl,
+  validateAvatarUploadFile,
+} from "../lib/avatar-upload";
 import { AVATAR_IDS } from "../lib/avatars";
+import { i18n, interpolate } from "../lib/i18n";
 import AvatarImage from "./AvatarImage";
 
 type AuthMode = "guest" | "login" | "register";
@@ -30,6 +36,7 @@ function parseInviteFromSearch(search: string): InviteContext | null {
 }
 
 export default function AuthGate({ onAuthenticated }: AuthGateProps) {
+  const t = i18n.auth;
   const inviteContext = useMemo<InviteContext | null>(() => {
     if (typeof window === "undefined") return null;
     return parseInviteFromSearch(window.location.search);
@@ -39,10 +46,14 @@ export default function AuthGate({ onAuthenticated }: AuthGateProps) {
 
   const [mode, setMode] = useState<AuthMode>("login");
   const [guestAvatarId, setGuestAvatarId] = useState<string>(AVATAR_IDS[0]);
+  const [guestAvatarDataUrl, setGuestAvatarDataUrl] = useState<string | null>(null);
 
   const [registerLogin, setRegisterLogin] = useState("");
   const [registerPassword, setRegisterPassword] = useState("");
   const [registerAvatarId, setRegisterAvatarId] = useState<string>(AVATAR_IDS[1]);
+  const [registerAvatarDataUrl, setRegisterAvatarDataUrl] = useState<string | null>(
+    null
+  );
 
   const [loginValue, setLoginValue] = useState("");
   const [loginPassword, setLoginPassword] = useState("");
@@ -76,17 +87,42 @@ export default function AuthGate({ onAuthenticated }: AuthGateProps) {
 
   function applySuggestedAvatar() {
     setRegisterAvatarId(registerSuggestedAvatar);
+    setRegisterAvatarDataUrl(null);
+  }
+
+  async function applyCustomAvatar(
+    file: File | null,
+    setAvatarDataUrl: (value: string | null) => void
+  ): Promise<void> {
+    if (!file) return;
+    const validationError = validateAvatarUploadFile(file);
+    if (validationError) {
+      setError(validationError);
+      return;
+    }
+
+    try {
+      const dataUrl = await readAvatarFileAsDataUrl(file);
+      setAvatarDataUrl(dataUrl);
+      setError(null);
+    } catch {
+      setError(i18n.avatar.fileReadError);
+    }
+  }
+
+  async function handleGuestAvatarUpload(file: File | null): Promise<void> {
+    await applyCustomAvatar(file, setGuestAvatarDataUrl);
+  }
+
+  async function handleRegisterAvatarUpload(file: File | null): Promise<void> {
+    await applyCustomAvatar(file, setRegisterAvatarDataUrl);
   }
 
   return (
     <section className="panel auth">
-      <div className="menu__badge">Account</div>
-      <h1 className="title">Sign in</h1>
-      <p className="subtitle">
-        {isInviteFlow
-          ? "You opened an invite link. Sign in with account or continue as guest."
-          : "Sign in or create an account with login and password."}
-      </p>
+      <div className="menu__badge">{t.badge}</div>
+      <h1 className="title">{t.title}</h1>
+      <p className="subtitle">{isInviteFlow ? t.inviteSubtitle : t.defaultSubtitle}</p>
 
       <div className="auth__tabs">
         {isInviteFlow && (
@@ -95,7 +131,7 @@ export default function AuthGate({ onAuthenticated }: AuthGateProps) {
             className={mode === "guest" ? "chip chip--active" : "chip"}
             onClick={() => setMode("guest")}
           >
-            Guest
+            {t.tabGuest}
           </button>
         )}
         <button
@@ -103,14 +139,14 @@ export default function AuthGate({ onAuthenticated }: AuthGateProps) {
           className={mode === "login" ? "chip chip--active" : "chip"}
           onClick={() => setMode("login")}
         >
-          Login
+          {t.tabLogin}
         </button>
         <button
           type="button"
           className={mode === "register" ? "chip chip--active" : "chip"}
           onClick={() => setMode("register")}
         >
-          Register
+          {t.tabRegister}
         </button>
       </div>
 
@@ -122,6 +158,7 @@ export default function AuthGate({ onAuthenticated }: AuthGateProps) {
             void run(() =>
               createGuestSession({
                 avatarId: guestAvatarId,
+                avatarDataUrl: guestAvatarDataUrl ?? undefined,
                 roomId: inviteContext.roomId ?? undefined,
                 inviteCode: inviteContext.inviteCode,
               })
@@ -130,12 +167,18 @@ export default function AuthGate({ onAuthenticated }: AuthGateProps) {
         >
           <AvatarGrid
             selectedAvatarId={guestAvatarId}
-            onSelect={setGuestAvatarId}
-            label="Choose avatar"
+            customAvatarDataUrl={guestAvatarDataUrl}
+            onSelectPreset={(avatarId) => {
+              setGuestAvatarId(avatarId);
+              setGuestAvatarDataUrl(null);
+            }}
+            onUploadCustomAvatar={handleGuestAvatarUpload}
+            onClearCustomAvatar={() => setGuestAvatarDataUrl(null)}
+            label={t.avatarLabel}
           />
 
           <button type="submit" className="btn btn--primary" disabled={isSubmitting}>
-            {isSubmitting ? "Signing in..." : "Continue as guest"}
+            {isSubmitting ? t.signingIn : t.continueAsGuest}
           </button>
         </form>
       )}
@@ -154,7 +197,7 @@ export default function AuthGate({ onAuthenticated }: AuthGateProps) {
           }}
         >
           <label className="auth__field">
-            <span>Login</span>
+            <span>{t.loginLabel}</span>
             <input
               className="menu__input"
               value={loginValue}
@@ -166,7 +209,7 @@ export default function AuthGate({ onAuthenticated }: AuthGateProps) {
           </label>
 
           <label className="auth__field">
-            <span>Password</span>
+            <span>{t.passwordLabel}</span>
             <input
               type="password"
               className="menu__input"
@@ -179,7 +222,7 @@ export default function AuthGate({ onAuthenticated }: AuthGateProps) {
           </label>
 
           <button type="submit" className="btn btn--primary" disabled={isSubmitting}>
-            {isSubmitting ? "Signing in..." : "Login"}
+            {isSubmitting ? t.signingIn : t.loginButton}
           </button>
         </form>
       )}
@@ -194,12 +237,13 @@ export default function AuthGate({ onAuthenticated }: AuthGateProps) {
                 login: registerLogin,
                 password: registerPassword,
                 avatarId: registerAvatarId,
+                avatarDataUrl: registerAvatarDataUrl ?? undefined,
               })
             );
           }}
         >
           <label className="auth__field">
-            <span>Login</span>
+            <span>{t.loginLabel}</span>
             <input
               className="menu__input"
               value={registerLogin}
@@ -211,7 +255,7 @@ export default function AuthGate({ onAuthenticated }: AuthGateProps) {
           </label>
 
           <label className="auth__field">
-            <span>Password</span>
+            <span>{t.passwordLabel}</span>
             <input
               type="password"
               className="menu__input"
@@ -224,25 +268,31 @@ export default function AuthGate({ onAuthenticated }: AuthGateProps) {
           </label>
 
           <div className="auth__suggest">
-            <span className="menu__hint">Pick avatar from login</span>
+            <span className="menu__hint">{t.suggestAvatarHint}</span>
             <button
               type="button"
               className="chip"
               onClick={applySuggestedAvatar}
               disabled={!registerLogin.trim()}
             >
-              Apply
+              {t.applyButton}
             </button>
           </div>
 
           <AvatarGrid
             selectedAvatarId={registerAvatarId}
-            onSelect={setRegisterAvatarId}
-            label="Choose avatar"
+            customAvatarDataUrl={registerAvatarDataUrl}
+            onSelectPreset={(avatarId) => {
+              setRegisterAvatarId(avatarId);
+              setRegisterAvatarDataUrl(null);
+            }}
+            onUploadCustomAvatar={handleRegisterAvatarUpload}
+            onClearCustomAvatar={() => setRegisterAvatarDataUrl(null)}
+            label={t.avatarLabel}
           />
 
           <button type="submit" className="btn btn--primary" disabled={isSubmitting}>
-            {isSubmitting ? "Creating..." : "Create account"}
+            {isSubmitting ? t.creating : t.createAccountButton}
           </button>
         </form>
       )}
@@ -254,11 +304,24 @@ export default function AuthGate({ onAuthenticated }: AuthGateProps) {
 
 type AvatarGridProps = {
   selectedAvatarId: string;
-  onSelect: (avatarId: string) => void;
+  customAvatarDataUrl: string | null;
+  onSelectPreset: (avatarId: string) => void;
+  onUploadCustomAvatar: (file: File | null) => void | Promise<void>;
+  onClearCustomAvatar: () => void;
   label: string;
 };
 
-function AvatarGrid({ selectedAvatarId, onSelect, label }: AvatarGridProps) {
+function AvatarGrid({
+  selectedAvatarId,
+  customAvatarDataUrl,
+  onSelectPreset,
+  onUploadCustomAvatar,
+  onClearCustomAvatar,
+  label,
+}: AvatarGridProps) {
+  const t = i18n.auth;
+  const avatarText = i18n.avatar;
+
   return (
     <div className="auth__avatars">
       <div className="menu__label">{label}</div>
@@ -268,17 +331,47 @@ function AvatarGrid({ selectedAvatarId, onSelect, label }: AvatarGridProps) {
             key={avatarId}
             type="button"
             className={
-              selectedAvatarId === avatarId
+              !customAvatarDataUrl && selectedAvatarId === avatarId
                 ? "auth__avatar auth__avatar--active"
                 : "auth__avatar"
             }
-            onClick={() => onSelect(avatarId)}
-            aria-label={`Select avatar ${avatarId}`}
+            onClick={() => onSelectPreset(avatarId)}
+            aria-label={interpolate(t.selectAvatarAria, { avatarId })}
           >
             <AvatarImage avatarId={avatarId} />
           </button>
         ))}
       </div>
+
+      <div className="auth__avatar-upload">
+        <label className="chip auth__upload-trigger">
+          {avatarText.uploadButton}
+          <input
+            type="file"
+            accept="image/*"
+            className="auth__avatar-input"
+            onChange={(event) => {
+              void onUploadCustomAvatar(event.target.files?.[0] ?? null);
+              event.currentTarget.value = "";
+            }}
+          />
+        </label>
+        <span className="menu__hint">
+          {interpolate(avatarText.uploadLimit, { maxKb: avatarUploadLimitKb })}
+        </span>
+      </div>
+
+      {customAvatarDataUrl && (
+        <div className="auth__custom-avatar">
+          <AvatarImage avatarId={customAvatarDataUrl} />
+          <div className="auth__custom-avatar-meta">
+            <span>{avatarText.customInUse}</span>
+            <button type="button" className="chip" onClick={onClearCustomAvatar}>
+              {avatarText.removeCustom}
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -3,6 +3,8 @@
 export type SessionSettings = {
   sessionLength: number | null;
   selectedAnimeIds: string[];
+  quickFrameMode: boolean;
+  quickFrameDurationMs: number;
 };
 
 export type StoredSession = {
@@ -18,6 +20,8 @@ export type StoredSession = {
   recentAnswers: SessionAnswerRecord[];
   sessionLength: number | null;
   selectedAnimeIds: string[];
+  quickFrameMode: boolean;
+  quickFrameDurationMs?: number;
   questionsCount: number;
 };
 

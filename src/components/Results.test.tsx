@@ -1,6 +1,7 @@
-import test from "node:test";
+﻿import test from "node:test";
 import assert from "node:assert/strict";
 import { renderToStaticMarkup } from "react-dom/server";
+import { i18n } from "../lib/i18n";
 import Results from "./Results";
 
 test("results screen renders session summary after exit", () => {
@@ -40,14 +41,14 @@ test("results screen renders session summary after exit", () => {
     />
   );
 
-  assert.match(html, /Итоги/);
-  assert.match(html, /Сессия остановлена/);
+  assert.match(html, new RegExp(i18n.results.title));
+  assert.match(html, new RegExp(i18n.results.exitBadge));
   assert.match(html, />10</);
   assert.match(html, />7</);
   assert.match(html, />3</);
   assert.match(html, /70%/);
-  assert.match(html, /2\.40 сек/);
-  assert.match(html, /На главную/);
-  assert.match(html, /Играть снова/);
-  assert.match(html, /Последние ответы/);
+  assert.match(html, /2\.40/);
+  assert.match(html, new RegExp(i18n.common.home));
+  assert.match(html, new RegExp(i18n.results.replayButton));
+  assert.match(html, new RegExp(i18n.results.recentAnswers));
 });

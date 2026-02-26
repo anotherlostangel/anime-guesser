@@ -1,5 +1,7 @@
 import { io, type Socket } from "socket.io-client";
 import type { AuthUser } from "./auth";
+import { i18n, interpolate, localizeApiError } from "./i18n";
+import { PRESENCE_HEARTBEAT_INTERVAL_MS } from "./presence";
 
 export type MultiplayerPlayer = {
   userId: string;
@@ -11,6 +13,7 @@ export type MultiplayerPlayer = {
   score: number;
   answered: number;
   correct: number;
+  firstCorrect: number;
   totalAnswerMs: number;
 };
 
@@ -18,14 +21,13 @@ export type MultiplayerAnswer = {
   animeId: string;
   answeredAt: number;
   elapsedMs: number;
-  isCorrect: boolean;
+  isCorrect?: boolean;
 };
 
 export type MultiplayerRoundPlan = {
   questionIndex: number;
   questionId: string;
   questionImage: string;
-  correctAnimeId: string;
   optionAnimeIds: string[];
 };
 
@@ -37,6 +39,10 @@ export type MultiplayerGame = {
   roundStartedAt: number;
   answerDeadlineAt: number | null;
   revealUntilAt: number | null;
+  frameShowAt: number | null;
+  frameHideAt: number | null;
+  quickFrameMode: boolean;
+  quickFrameDurationMs: number;
   responses: Record<string, MultiplayerAnswer>;
   revealResponses: Record<string, MultiplayerAnswer>;
   finishedAt: number | null;
@@ -47,6 +53,8 @@ export type MultiplayerGame = {
 export type MultiplayerRoomSettings = {
   answerTimerSec: number;
   revealTimerSec: number;
+  quickFrameMode: boolean;
+  quickFrameDurationMs: number;
   questionLimit: number;
   maxPlayers: number;
   selectedAnimeIds: string[];
@@ -58,13 +66,20 @@ export type MultiplayerRoom = {
   createdAt: number;
   updatedAt: number;
   status: "lobby" | "playing" | "finished";
-  invite: {
-    code: string;
-    version: number;
-    expiresAt: number;
-  };
+  invite:
+    | {
+        code: string;
+        version: number;
+        expiresAt: number;
+      }
+    | null;
   kickedByInviteVersion: Record<string, number>;
   directInvites: string[];
+  lobbyResetRequest: {
+    requestedByUserId: string;
+    requestedAt: number;
+    expiresAt: number;
+  } | null;
   players: MultiplayerPlayer[];
   settings: MultiplayerRoomSettings;
   game: MultiplayerGame | null;
@@ -78,6 +93,7 @@ export type MultiplayerState = {
 };
 
 type UserSyncPayload = {
+  serverNow: number;
   myRoom: MultiplayerRoom | null;
   invitedRooms: MultiplayerRoom[];
 };
@@ -101,11 +117,28 @@ const listeners = new Set<(state: MultiplayerState) => void>();
 
 let socket: Socket | null = null;
 let syncInFlight: Promise<void> | null = null;
+let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+let serverTimeOffsetMs = 0;
 let state: MultiplayerState = {
   rooms: {},
   revision: 0,
   updatedAt: 0,
 };
+
+function stopHeartbeat(): void {
+  if (!heartbeatTimer) return;
+  clearInterval(heartbeatTimer);
+  heartbeatTimer = null;
+}
+
+function startHeartbeat(): void {
+  if (!socket || heartbeatTimer) return;
+
+  socket.emit("multiplayer:heartbeat");
+  heartbeatTimer = setInterval(() => {
+    socket?.emit("multiplayer:heartbeat");
+  }, PRESENCE_HEARTBEAT_INTERVAL_MS);
+}
 
 function clone<T>(value: T): T {
   if (typeof structuredClone === "function") {
@@ -144,6 +177,9 @@ function emitState(): void {
 }
 
 function applySync(payload: UserSyncPayload): void {
+  if (Number.isFinite(payload.serverNow)) {
+    serverTimeOffsetMs = payload.serverNow - Date.now();
+  }
   state = nextStateFromSync(payload);
   emitState();
 }
@@ -159,9 +195,9 @@ async function readJson<T>(response: Response): Promise<T | null> {
 async function parseApiError(response: Response): Promise<string> {
   const payload = await readJson<{ error?: unknown }>(response);
   if (payload && typeof payload.error === "string" && payload.error.trim().length > 0) {
-    return payload.error;
+    return localizeApiError(payload.error);
   }
-  return `Request failed (${response.status})`;
+  return interpolate(i18n.errors.requestFailed, { status: response.status });
 }
 
 async function refreshState(): Promise<void> {
@@ -195,7 +231,11 @@ function ensureSocket(): void {
   });
 
   socket.on("connect", () => {
+    startHeartbeat();
     void refreshState();
+  });
+  socket.on("disconnect", () => {
+    stopHeartbeat();
   });
   socket.on("multiplayer:sync", (payload: UserSyncPayload) => {
     applySync(payload);
@@ -246,22 +286,30 @@ async function postAction<T>(
   } catch (error) {
     return {
       ok: false,
-      error: error instanceof Error ? error.message : String(error),
+      error: localizeApiError(
+        error instanceof Error ? error.message : String(error)
+      ),
     };
   }
 }
 
 export function resetMultiplayerClient(): void {
+  stopHeartbeat();
   if (socket) {
     socket.disconnect();
     socket = null;
   }
+  serverTimeOffsetMs = 0;
   state = {
     rooms: {},
     revision: state.revision + 1,
     updatedAt: Date.now(),
   };
   emitState();
+}
+
+export function getServerSyncedNowMs(): number {
+  return Date.now() + serverTimeOffsetMs;
 }
 
 export function getMultiplayerState(): MultiplayerState {
@@ -308,6 +356,7 @@ export function listInvitedRooms(
 }
 
 export function buildInvitePath(room: MultiplayerRoom): string {
+  if (!room.invite) return "/multiplayer";
   const query = new URLSearchParams({
     invite: room.invite.code,
   });
@@ -329,9 +378,16 @@ export async function searchOnlinePlayers(query: string): Promise<OnlinePlayer[]
   const url = new URL("/api/multiplayer/search", window.location.origin);
   url.searchParams.set("q", query);
 
-  const response = await fetch(url.pathname + url.search, {
-    credentials: "include",
-  });
+  let response: Response;
+  try {
+    response = await fetch(url.pathname + url.search, {
+      credentials: "include",
+    });
+  } catch (error) {
+    throw new Error(
+      localizeApiError(error instanceof Error ? error.message : String(error))
+    );
+  }
   if (!response.ok) {
     throw new Error(await parseApiError(response));
   }
@@ -343,12 +399,16 @@ export async function createRoom(input: {
   owner: AuthUser;
   answerTimerSec: number;
   revealTimerSec: number;
+  quickFrameMode?: boolean;
+  quickFrameDurationMs?: number;
   questionLimit?: number;
   selectedAnimeIds?: string[];
 }): Promise<ActionResult<MultiplayerRoom>> {
   return postAction<MultiplayerRoom>("/api/multiplayer/rooms/create", {
     answerTimerSec: input.answerTimerSec,
     revealTimerSec: input.revealTimerSec,
+    quickFrameMode: input.quickFrameMode,
+    quickFrameDurationMs: input.quickFrameDurationMs,
     questionLimit: input.questionLimit,
     selectedAnimeIds: input.selectedAnimeIds,
   });
@@ -368,6 +428,8 @@ export async function updateRoomTimers(input: {
   ownerUserId: string;
   answerTimerSec: number;
   revealTimerSec: number;
+  quickFrameMode: boolean;
+  quickFrameDurationMs: number;
   questionLimit?: number;
   selectedAnimeIds?: string[];
 }): Promise<ActionResult<MultiplayerRoom>> {
@@ -375,8 +437,21 @@ export async function updateRoomTimers(input: {
     roomId: input.roomId,
     answerTimerSec: input.answerTimerSec,
     revealTimerSec: input.revealTimerSec,
+    quickFrameMode: input.quickFrameMode,
+    quickFrameDurationMs: input.quickFrameDurationMs,
     questionLimit: input.questionLimit,
     selectedAnimeIds: input.selectedAnimeIds,
+  });
+}
+
+export function reportMultiplayerFrameLoaded(input: {
+  roomId: string;
+  questionId: string;
+}): void {
+  ensureSocket();
+  socket?.emit("multiplayer:frame-loaded", {
+    roomId: input.roomId,
+    questionId: input.questionId,
   });
 }
 
@@ -481,14 +556,13 @@ export async function advanceRoomTimers(input: {
   await scheduleRefresh();
   const room = state.rooms[input.roomId];
   if (!room) {
-    return { ok: false, error: "Room not found." };
+    return { ok: false, error: i18n.errors.roomNotFound };
   }
   return { ok: true, value: clone(room) };
 }
 
 export async function resetFinishedRoomToLobby(input: {
   roomId: string;
-  ownerUserId: string;
 }): Promise<ActionResult<MultiplayerRoom>> {
   return postAction<MultiplayerRoom>("/api/multiplayer/rooms/reset-finished", {
     roomId: input.roomId,
@@ -496,7 +570,7 @@ export async function resetFinishedRoomToLobby(input: {
 }
 
 export async function markRoomHistorySaved(): Promise<ActionResult<MultiplayerRoom>> {
-  return { ok: false, error: "History is saved on server automatically." };
+  return { ok: false, error: i18n.errors.historySavedAutomatically };
 }
 
 export async function syncUserProfileInRooms(): Promise<ActionResult<null>> {

@@ -1,11 +1,12 @@
 ﻿import type { Anime } from "../lib/data";
+import { i18n, interpolate } from "../lib/i18n";
 
 type OptionButtonsProps = {
   options: Anime[];
   onSelect: (animeId: string) => void;
   disabled: boolean;
   selectedId: string | null;
-  correctId: string;
+  selectedIsCorrect: boolean | null;
   showResult: boolean;
 };
 
@@ -14,26 +15,21 @@ export default function OptionButtons({
   onSelect,
   disabled,
   selectedId,
-  correctId,
+  selectedIsCorrect,
   showResult,
 }: OptionButtonsProps) {
+  const t = i18n.game;
+
   return (
     <div className="options">
       {options.map((option, index) => {
         const isSelected = selectedId === option.id;
-        const isCorrect = option.id === correctId;
-        const selectedIsCorrect = selectedId === correctId;
-        const state = showResult
-          ? selectedIsCorrect
-            ? isCorrect
+        const state =
+          showResult && isSelected
+            ? selectedIsCorrect
               ? "correct"
-              : "idle"
-            : isCorrect
-            ? "correct"
-            : isSelected
-            ? "wrong"
-            : "idle"
-          : "idle";
+              : "wrong"
+            : "idle";
 
         return (
           <button
@@ -42,7 +38,9 @@ export default function OptionButtons({
             className={`option option--${state}`}
             disabled={disabled}
             onClick={() => onSelect(option.id)}
-            aria-label={`Вариант ${index + 1}: ${option.titleRu}`}
+            aria-label={interpolate(t.optionAria, {
+              index: index + 1,
+            })}
           >
             <span className="option__title">{option.titleRu}</span>
           </button>

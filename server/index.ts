@@ -4,6 +4,8 @@ import cookie from "@fastify/cookie";
 import rateLimit from "@fastify/rate-limit";
 import { Prisma, RoomStatus, type User } from "@prisma/client";
 import { Server as SocketIOServer, type Socket } from "socket.io";
+import { readFile } from "node:fs/promises";
+import { extname, isAbsolute, relative, resolve } from "node:path";
 import {
   authRules,
   hashPassword,
@@ -27,14 +29,46 @@ import {
 } from "./config";
 import { prisma } from "./db";
 import { loadDataset, type Dataset } from "./dataset";
-import { AVATAR_IDS, isAvatarId, pickAvatarFromSeed, type AvatarId } from "../src/lib/avatars.ts";
+import {
+  AVATAR_IDS,
+  CUSTOM_AVATAR_MAX_BYTES,
+  isAvatarId,
+  isCustomAvatarDataUrl,
+  pickAvatarFromSeed,
+} from "../src/lib/avatars.ts";
 import { createSeededRandomIndex, makeDeck, makeSeed, pickOptions } from "../src/lib/game.ts";
+import { redactRoomInviteForViewer } from "../src/lib/invite-access.ts";
+import {
+  LOBBY_RESET_OWNER_WAIT_MS,
+  isLobbyResetExpired,
+  pickLobbyResetTransferOwner,
+} from "../src/lib/lobby-reset.ts";
+import { collectInactiveRoomIds, ROOM_INACTIVITY_TTL_MS } from "../src/lib/room-inactivity.ts";
+import {
+  PRESENCE_SWEEP_INTERVAL_MS,
+  PRESENCE_TIMEOUT_MS,
+  isHeartbeatStale,
+  shouldRemoveDisconnectedMember,
+} from "../src/lib/presence.ts";
+import { createSafeQuestionRef } from "../src/lib/frame-access.ts";
+import {
+  QUICK_FRAME_DEFAULT_DURATION_MS,
+  QUICK_FRAME_MAX_DURATION_MS,
+  QUICK_FRAME_MIN_DURATION_MS,
+  shouldActivateQuickFrameWindow,
+} from "../src/lib/quick-frame-mode.ts";
+import {
+  sanitizeMultiplayerAnswersForClient,
+  sanitizeMultiplayerRoundsForClient,
+  type MultiplayerSnapshotAnswer,
+  type MultiplayerSnapshotRound,
+} from "../src/lib/multiplayer-snapshot.ts";
 
 type PublicUser = {
   id: string;
   login: string | null;
   nickname: string;
-  avatarId: AvatarId;
+  avatarId: string;
   isGuest: boolean;
 };
 
@@ -69,6 +103,13 @@ type RuntimeGame = {
   playerIds: string[];
   answerTimerSec: number;
   revealTimerSec: number;
+  quickFrameMode: boolean;
+  quickFrameDurationMs: number;
+  frameSyncTimeoutAt: number | null;
+  frameShowAt: number | null;
+  frameHideAt: number | null;
+  frameLoadedUserIds: Set<string>;
+  firstCorrectByUser: Record<string, number>;
   seed: number;
   rounds: RuntimeRound[];
   currentRound: number;
@@ -95,6 +136,7 @@ type SnapshotPlayer = {
   score: number;
   answered: number;
   correct: number;
+  firstCorrect: number;
   totalAnswerMs: number;
 };
 
@@ -104,31 +146,44 @@ type SnapshotRoom = {
   createdAt: number;
   updatedAt: number;
   status: "lobby" | "playing" | "finished";
-  invite: {
-    code: string;
-    version: number;
-    expiresAt: number;
-  };
+  invite:
+    | {
+        code: string;
+        version: number;
+        expiresAt: number;
+      }
+    | null;
   kickedByInviteVersion: Record<string, number>;
   directInvites: string[];
+  lobbyResetRequest: {
+    requestedByUserId: string;
+    requestedAt: number;
+    expiresAt: number;
+  } | null;
   players: SnapshotPlayer[];
   settings: {
     answerTimerSec: number;
     revealTimerSec: number;
+    quickFrameMode: boolean;
+    quickFrameDurationMs: number;
     questionLimit: number;
     maxPlayers: number;
     selectedAnimeIds: string[];
   };
   game: {
     seed: number;
-    rounds: RuntimeRound[];
+    rounds: MultiplayerSnapshotRound[];
     currentRound: number;
     phase: "answering" | "reveal" | "finished";
     roundStartedAt: number;
     answerDeadlineAt: number | null;
     revealUntilAt: number | null;
-    responses: Record<string, RuntimeAnswer>;
-    revealResponses: Record<string, RuntimeAnswer>;
+    frameShowAt: number | null;
+    frameHideAt: number | null;
+    quickFrameMode: boolean;
+    quickFrameDurationMs: number;
+    responses: Record<string, MultiplayerSnapshotAnswer>;
+    revealResponses: Record<string, MultiplayerSnapshotAnswer>;
     finishedAt: number | null;
     isPaused: boolean;
     pauseUntilAt: number | null;
@@ -136,6 +191,7 @@ type SnapshotRoom = {
 };
 
 type UserSyncPayload = {
+  serverNow: number;
   myRoom: SnapshotRoom | null;
   invitedRooms: SnapshotRoom[];
 };
@@ -146,6 +202,7 @@ type AuthRequest = FastifyRequest & {
 
 type SocketData = {
   userId: string;
+  lastHeartbeatAt: number;
 };
 
 const roomWithRelations = Prisma.validator<Prisma.RoomDefaultArgs>()({
@@ -166,15 +223,49 @@ const roomWithRelations = Prisma.validator<Prisma.RoomDefaultArgs>()({
 
 type RoomWithRelations = Prisma.RoomGetPayload<typeof roomWithRelations>;
 
+type SafePublicQuestion = {
+  id: string;
+  image: string;
+  correctAnimeId: string;
+};
+
+type FrameFileEntry = {
+  absolutePath: string;
+  mimeType: string;
+};
+
 const runtimeGames = new Map<string, RuntimeGame>();
 const onlineSockets = new Map<string, Set<string>>();
+const socketCleanupLocks = new Set<string>();
+const roomLastActivityAt = new Map<string, number>();
+const lobbyResetRequests = new Map<
+  string,
+  { requestedByUserId: string; requestedAt: number }
+>();
 
 let io: SocketIOServer<never, never, never, SocketData>;
 let dataset: Dataset;
 let datasetAnimeSet = new Set<string>();
 let datasetAnimeIds: string[] = [];
+let safeQuestionsByIndex: Array<SafePublicQuestion | null> = [];
+let publicDatasetQuestions: SafePublicQuestion[] = [];
+let frameFilesByQuestionId = new Map<string, FrameFileEntry>();
 
 let tickLocked = false;
+let lastInactivitySweepAt = 0;
+let lastPresenceSweepAt = 0;
+const ROOM_INACTIVITY_SWEEP_INTERVAL_MS = 60_000;
+const CUSTOM_AVATAR_LIMIT_KB = Math.floor(CUSTOM_AVATAR_MAX_BYTES / 1024);
+const CUSTOM_AVATAR_DATA_URL_PREFIX = "data:image/";
+const CUSTOM_AVATAR_BASE64_MARKER = ";base64,";
+const CUSTOM_AVATAR_DATA_URL_RE = /^data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=]+$/i;
+const CUSTOM_AVATAR_MAX_DATA_URL_LENGTH =
+  Math.ceil((CUSTOM_AVATAR_MAX_BYTES * 4) / 3) + 256;
+const CUSTOM_AVATAR_TOO_LARGE_ERROR = `Размер аватара превышает ${CUSTOM_AVATAR_LIMIT_KB} KB. Выберите файл поменьше.`;
+const CUSTOM_AVATAR_INVALID_ERROR = "Некорректный формат файла аватара.";
+const FRAME_FILES_ROOT = resolve(process.cwd(), "public", "frames");
+const FRAME_SYNC_FALLBACK_TIMEOUT_MS = 2500;
+const FRAME_SYNC_SCHEDULE_LEAD_MS = 120;
 
 function ok<T>(value: T): ActionResult<T> {
   return { ok: true, value };
@@ -190,6 +281,79 @@ function userChannel(userId: string): string {
 
 function roomChannel(roomId: string): string {
   return `room:${roomId}`;
+}
+
+function detectFrameMimeType(filePath: string): string {
+  const ext = extname(filePath).toLowerCase();
+  if (ext === ".jpg" || ext === ".jpeg") return "image/jpeg";
+  if (ext === ".png") return "image/png";
+  if (ext === ".gif") return "image/gif";
+  if (ext === ".avif") return "image/avif";
+  if (ext === ".webp") return "image/webp";
+  return "application/octet-stream";
+}
+
+function resolveFrameAbsolutePath(sourceFramePath: string): string | null {
+  const absolutePath = resolve(FRAME_FILES_ROOT, sourceFramePath);
+  const relativePath = relative(FRAME_FILES_ROOT, absolutePath);
+  if (!relativePath || relativePath.startsWith("..") || isAbsolute(relativePath)) {
+    return null;
+  }
+  return absolutePath;
+}
+
+function rebuildSafeQuestionAccessState(): void {
+  const byIndex: Array<SafePublicQuestion | null> = Array(dataset.questions.length).fill(null);
+  const publicQuestions: SafePublicQuestion[] = [];
+  const frameFiles = new Map<string, FrameFileEntry>();
+
+  for (let index = 0; index < dataset.questions.length; index += 1) {
+    const question = dataset.questions[index];
+    if (!question) continue;
+
+    const safeRef = createSafeQuestionRef({
+      index,
+      correctAnimeId: question.correctAnimeId,
+      sourceImage: question.image,
+    });
+    if (!safeRef) {
+      throw new Error(`Invalid frame source for question index ${index}.`);
+    }
+
+    const absolutePath = resolveFrameAbsolutePath(safeRef.sourceFramePath);
+    if (!absolutePath) {
+      throw new Error(`Unsafe frame path for question index ${index}.`);
+    }
+
+    const publicQuestion: SafePublicQuestion = {
+      id: safeRef.id,
+      image: safeRef.image,
+      correctAnimeId: safeRef.correctAnimeId,
+    };
+
+    byIndex[index] = publicQuestion;
+    publicQuestions.push(publicQuestion);
+    frameFiles.set(safeRef.id, {
+      absolutePath,
+      mimeType: detectFrameMimeType(absolutePath),
+    });
+  }
+
+  safeQuestionsByIndex = byIndex;
+  publicDatasetQuestions = publicQuestions;
+  frameFilesByQuestionId = frameFiles;
+}
+
+function markRoomActivity(roomId: string, now = Date.now()): void {
+  roomLastActivityAt.set(roomId, now);
+}
+
+function clearRoomActivity(roomId: string): void {
+  roomLastActivityAt.delete(roomId);
+}
+
+function clearLobbyResetRequest(roomId: string): void {
+  lobbyResetRequests.delete(roomId);
 }
 
 function isUserOnline(userId: string): boolean {
@@ -234,6 +398,48 @@ function leaveUserSocketsFromRoom(userId: string, roomId: string): void {
   }
 }
 
+async function finalizeSocketDisconnect(
+  userId: string,
+  socketId: string
+): Promise<void> {
+  removeOnlineSocket(userId, socketId);
+  if (isUserOnline(userId)) return;
+  if (socketCleanupLocks.has(userId)) return;
+
+  socketCleanupLocks.add(userId);
+  try {
+    await setMemberOnlineState(userId, false, null);
+    await cleanupUserRoomOnDisconnect(userId);
+  } finally {
+    socketCleanupLocks.delete(userId);
+  }
+}
+
+async function cleanupStaleSockets(now: number): Promise<void> {
+  const tasks: Promise<void>[] = [];
+  for (const [userId, socketIdsSet] of onlineSockets.entries()) {
+    const socketIds = Array.from(socketIdsSet);
+    for (const socketId of socketIds) {
+      const socket = io.sockets.sockets.get(socketId);
+      if (!socket) {
+        tasks.push(finalizeSocketDisconnect(userId, socketId));
+        continue;
+      }
+
+      if (!isHeartbeatStale(socket.data.lastHeartbeatAt, now, PRESENCE_TIMEOUT_MS)) {
+        continue;
+      }
+
+      socket.disconnect(true);
+      tasks.push(finalizeSocketDisconnect(userId, socketId));
+    }
+  }
+
+  if (tasks.length > 0) {
+    await Promise.all(tasks);
+  }
+}
+
 function resolveDisplayLogin(login: string | null, nickname: string): string {
   const normalizedLogin = login?.trim() ?? "";
   if (normalizedLogin.length > 0) return normalizedLogin;
@@ -242,13 +448,83 @@ function resolveDisplayLogin(login: string | null, nickname: string): string {
   return "user";
 }
 
+function sanitizeAvatarValue(avatarValue: string): string {
+  const normalized = avatarValue.trim();
+  if (isAvatarId(normalized)) return normalized;
+  if (isCustomAvatarDataUrl(normalized)) return normalized;
+  return AVATAR_IDS[0];
+}
+
+function parseCustomAvatarDataUrl(avatarDataUrlRaw: string): ActionResult<string> {
+  const avatarDataUrl = avatarDataUrlRaw.trim();
+  if (avatarDataUrl.length === 0) {
+    return fail(CUSTOM_AVATAR_INVALID_ERROR);
+  }
+  if (avatarDataUrl.length > CUSTOM_AVATAR_MAX_DATA_URL_LENGTH) {
+    return fail(CUSTOM_AVATAR_TOO_LARGE_ERROR);
+  }
+  if (!avatarDataUrl.startsWith(CUSTOM_AVATAR_DATA_URL_PREFIX)) {
+    return fail(CUSTOM_AVATAR_INVALID_ERROR);
+  }
+
+  const markerIndex = avatarDataUrl.indexOf(CUSTOM_AVATAR_BASE64_MARKER);
+  if (markerIndex <= CUSTOM_AVATAR_DATA_URL_PREFIX.length) {
+    return fail(CUSTOM_AVATAR_INVALID_ERROR);
+  }
+
+  const metadata = avatarDataUrl.slice(0, markerIndex + CUSTOM_AVATAR_BASE64_MARKER.length);
+  const normalizedBase64 = avatarDataUrl
+    .slice(markerIndex + CUSTOM_AVATAR_BASE64_MARKER.length)
+    .replace(/\s+/g, "");
+
+  if (
+    normalizedBase64.length === 0 ||
+    normalizedBase64.length % 4 !== 0
+  ) {
+    return fail(CUSTOM_AVATAR_INVALID_ERROR);
+  }
+
+  const normalizedDataUrl = `${metadata}${normalizedBase64}`;
+  if (!CUSTOM_AVATAR_DATA_URL_RE.test(normalizedDataUrl)) {
+    return fail(CUSTOM_AVATAR_INVALID_ERROR);
+  }
+
+  const decoded = Buffer.from(normalizedBase64, "base64");
+  if (decoded.length === 0) {
+    return fail(CUSTOM_AVATAR_INVALID_ERROR);
+  }
+  if (decoded.length > CUSTOM_AVATAR_MAX_BYTES) {
+    return fail(CUSTOM_AVATAR_TOO_LARGE_ERROR);
+  }
+
+  return ok(normalizedDataUrl);
+}
+
+function resolveAvatarValue(input: {
+  avatarIdRaw: string;
+  avatarDataUrlRaw: string;
+  fallbackSeed: string;
+}): ActionResult<string> {
+  const customAvatar = input.avatarDataUrlRaw.trim();
+  if (customAvatar.length > 0) {
+    return parseCustomAvatarDataUrl(customAvatar);
+  }
+
+  const avatarIdRaw = input.avatarIdRaw.trim();
+  if (isAvatarId(avatarIdRaw)) {
+    return ok(avatarIdRaw);
+  }
+
+  return ok(pickAvatarFromSeed(input.fallbackSeed));
+}
+
 function serializeUser(user: User): PublicUser {
   const displayLogin = resolveDisplayLogin(user.login, user.nickname);
   return {
     id: user.id,
     login: displayLogin,
     nickname: displayLogin,
-    avatarId: isAvatarId(user.avatarId) ? user.avatarId : AVATAR_IDS[0],
+    avatarId: sanitizeAvatarValue(user.avatarId),
     isGuest: user.isGuest,
   };
 }
@@ -265,6 +541,19 @@ function clampQuestionLimit(value: unknown, fallback: number): number {
   if (!Number.isFinite(parsed)) return fallback;
   const rounded = Math.round(parsed);
   return Math.max(1, Math.min(200, rounded));
+}
+
+function clampQuickFrameDurationMs(
+  value: unknown,
+  fallback = QUICK_FRAME_DEFAULT_DURATION_MS
+): number {
+  const parsed = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(parsed)) return fallback;
+  const rounded = Math.round(parsed);
+  return Math.max(
+    QUICK_FRAME_MIN_DURATION_MS,
+    Math.min(QUICK_FRAME_MAX_DURATION_MS, rounded)
+  );
 }
 
 function normalizeSelectedAnimeIds(value: unknown, allowEmpty = false): string[] {
@@ -288,13 +577,60 @@ function normalizeSelectedAnimeIds(value: unknown, allowEmpty = false): string[]
   return Array.from(seen);
 }
 
-function parseRoomAnimeIds(raw: string): string[] {
+type RoomGameplaySettings = {
+  selectedAnimeIds: string[];
+  quickFrameMode: boolean;
+  quickFrameDurationMs: number;
+};
+
+function parseRoomGameplaySettings(raw: string): RoomGameplaySettings {
+  const fallback: RoomGameplaySettings = {
+    selectedAnimeIds: datasetAnimeIds.slice(),
+    quickFrameMode: false,
+    quickFrameDurationMs: QUICK_FRAME_DEFAULT_DURATION_MS,
+  };
+
   try {
     const parsed = JSON.parse(raw) as unknown;
-    return normalizeSelectedAnimeIds(parsed, true);
+    if (Array.isArray(parsed)) {
+      return {
+        ...fallback,
+        selectedAnimeIds: normalizeSelectedAnimeIds(parsed, true),
+      };
+    }
+    if (typeof parsed !== "object" || parsed === null) {
+      return fallback;
+    }
+
+    const payload = parsed as Record<string, unknown>;
+    return {
+      selectedAnimeIds: normalizeSelectedAnimeIds(payload.selectedAnimeIds, true),
+      quickFrameMode: Boolean(payload.quickFrameMode),
+      quickFrameDurationMs: clampQuickFrameDurationMs(
+        payload.quickFrameDurationMs,
+        fallback.quickFrameDurationMs
+      ),
+    };
   } catch {
-    return datasetAnimeIds.slice();
+    return fallback;
   }
+}
+
+function serializeRoomGameplaySettings(settings: RoomGameplaySettings): string {
+  return JSON.stringify({
+    selectedAnimeIds: settings.selectedAnimeIds,
+    quickFrameMode: settings.quickFrameMode,
+    quickFrameDurationMs: settings.quickFrameDurationMs,
+  });
+}
+
+function initRuntimeQuickFrameWindow(runtime: RuntimeGame, now: number): void {
+  runtime.frameLoadedUserIds.clear();
+  runtime.frameShowAt = null;
+  runtime.frameHideAt = null;
+  runtime.frameSyncTimeoutAt = runtime.quickFrameMode
+    ? now + FRAME_SYNC_FALLBACK_TIMEOUT_MS
+    : null;
 }
 
 function generateInviteCode(): string {
@@ -348,9 +684,25 @@ function statusToClient(status: RoomStatus): "lobby" | "playing" | "finished" {
   return "finished";
 }
 
-function roomSnapshot(room: RoomWithRelations): SnapshotRoom {
+function roomSnapshot(
+  room: RoomWithRelations,
+  viewerUserId: string | null = null
+): SnapshotRoom {
   const runtime = runtimeGames.get(room.id) ?? null;
+  const roomSettings = parseRoomGameplaySettings(room.selectedAnimeIds);
+  const firstCorrectByUser = runtime?.firstCorrectByUser ?? {};
   const kickedByInviteVersion: Record<string, number> = {};
+  const invite = redactRoomInviteForViewer(
+    {
+      code: room.inviteCode,
+      version: room.inviteVersion,
+      expiresAt: room.inviteExpiresAt.getTime(),
+    },
+    room.ownerId,
+    viewerUserId
+  );
+  const pendingLobbyReset =
+    room.status === RoomStatus.FINISHED ? lobbyResetRequests.get(room.id) ?? null : null;
   for (const kicked of room.kicks) {
     kickedByInviteVersion[kicked.userId] = kicked.inviteVersion;
   }
@@ -360,14 +712,27 @@ function roomSnapshot(room: RoomWithRelations): SnapshotRoom {
       ? null
       : {
           seed: runtime.seed,
-          rounds: runtime.rounds,
+          rounds: sanitizeMultiplayerRoundsForClient({
+            rounds: runtime.rounds,
+            currentRound: runtime.currentRound,
+          }),
           currentRound: runtime.currentRound,
           phase: runtime.phase,
           roundStartedAt: runtime.roundStartedAt,
           answerDeadlineAt: runtime.answerDeadlineAt,
           revealUntilAt: runtime.revealUntilAt,
-          responses: runtime.responses,
-          revealResponses: runtime.revealResponses,
+          frameShowAt: runtime.frameShowAt,
+          frameHideAt: runtime.frameHideAt,
+          quickFrameMode: runtime.quickFrameMode,
+          quickFrameDurationMs: runtime.quickFrameDurationMs,
+          responses: sanitizeMultiplayerAnswersForClient({
+            responses: runtime.responses,
+            viewerUserId,
+          }),
+          revealResponses: sanitizeMultiplayerAnswersForClient({
+            responses: runtime.revealResponses,
+            viewerUserId,
+          }),
           finishedAt: runtime.finishedAt,
           isPaused: runtime.isPaused,
           pauseUntilAt: runtime.pauseUntilAt,
@@ -379,34 +744,40 @@ function roomSnapshot(room: RoomWithRelations): SnapshotRoom {
     createdAt: room.createdAt.getTime(),
     updatedAt: room.updatedAt.getTime(),
     status: statusToClient(room.status),
-    invite: {
-      code: room.inviteCode,
-      version: room.inviteVersion,
-      expiresAt: room.inviteExpiresAt.getTime(),
-    },
+    invite,
     kickedByInviteVersion,
     directInvites: room.directInvites.map((item) => item.userId),
+    lobbyResetRequest: pendingLobbyReset
+      ? {
+          requestedByUserId: pendingLobbyReset.requestedByUserId,
+          requestedAt: pendingLobbyReset.requestedAt,
+          expiresAt: pendingLobbyReset.requestedAt + LOBBY_RESET_OWNER_WAIT_MS,
+        }
+      : null,
     players: room.memberships.map((member) => {
       const displayLogin = resolveDisplayLogin(member.user.login, member.user.nickname);
       return {
         userId: member.userId,
         login: displayLogin,
         nickname: displayLogin,
-        avatarId: member.user.avatarId,
+        avatarId: sanitizeAvatarValue(member.user.avatarId),
         joinedAt: member.joinedAt.getTime(),
         isOnline: member.isOnline,
         score: member.score,
         answered: member.answered,
         correct: member.correct,
+        firstCorrect: firstCorrectByUser[member.userId] ?? 0,
         totalAnswerMs: member.totalAnswerMs,
       };
     }),
     settings: {
       answerTimerSec: room.answerTimerSec,
       revealTimerSec: room.revealTimerSec,
+      quickFrameMode: roomSettings.quickFrameMode,
+      quickFrameDurationMs: roomSettings.quickFrameDurationMs,
       questionLimit: room.roundCount,
       maxPlayers: ROOM_MAX_PLAYERS,
-      selectedAnimeIds: parseRoomAnimeIds(room.selectedAnimeIds),
+      selectedAnimeIds: roomSettings.selectedAnimeIds,
     },
     game,
   };
@@ -520,11 +891,20 @@ async function findRoomByUserId(userId: string): Promise<RoomWithRelations | nul
 function refreshRuntimeFromRoom(room: RoomWithRelations): void {
   const runtime = runtimeGames.get(room.id);
   if (!runtime) return;
+  const roomSettings = parseRoomGameplaySettings(room.selectedAnimeIds);
 
   runtime.ownerUserId = room.ownerId;
   runtime.playerIds = room.memberships.map((member) => member.userId);
   runtime.answerTimerSec = room.answerTimerSec;
   runtime.revealTimerSec = room.revealTimerSec;
+  runtime.quickFrameMode = roomSettings.quickFrameMode;
+  runtime.quickFrameDurationMs = roomSettings.quickFrameDurationMs;
+  if (!runtime.firstCorrectByUser) {
+    runtime.firstCorrectByUser = {};
+  }
+  if (!runtime.frameLoadedUserIds) {
+    runtime.frameLoadedUserIds = new Set();
+  }
 
   const playerSet = new Set(runtime.playerIds);
   for (const userId of Object.keys(runtime.responses)) {
@@ -536,6 +916,28 @@ function refreshRuntimeFromRoom(room: RoomWithRelations): void {
     if (!playerSet.has(userId)) {
       delete runtime.revealResponses[userId];
     }
+  }
+  for (const userId of Object.keys(runtime.firstCorrectByUser)) {
+    if (!playerSet.has(userId)) {
+      delete runtime.firstCorrectByUser[userId];
+    }
+  }
+  for (const userId of runtime.playerIds) {
+    if (runtime.firstCorrectByUser[userId] === undefined) {
+      runtime.firstCorrectByUser[userId] = 0;
+    }
+  }
+
+  for (const loadedUserId of Array.from(runtime.frameLoadedUserIds)) {
+    if (!playerSet.has(loadedUserId)) {
+      runtime.frameLoadedUserIds.delete(loadedUserId);
+    }
+  }
+  if (!runtime.quickFrameMode) {
+    runtime.frameLoadedUserIds.clear();
+    runtime.frameShowAt = null;
+    runtime.frameHideAt = null;
+    runtime.frameSyncTimeoutAt = null;
   }
 }
 
@@ -563,7 +965,7 @@ async function invitedRoomsForUser(userId: string): Promise<SnapshotRoom[]> {
     if (memberRoomIds.has(invite.roomId)) continue;
     const room = await findRoomById(invite.roomId);
     if (!room) continue;
-    rooms.push(roomSnapshot(room));
+    rooms.push(roomSnapshot(room, userId));
   }
 
   rooms.sort((left, right) => right.updatedAt - left.updatedAt);
@@ -577,7 +979,8 @@ async function userSyncPayload(userId: string): Promise<UserSyncPayload> {
   ]);
 
   return {
-    myRoom: room ? roomSnapshot(room) : null,
+    serverNow: Date.now(),
+    myRoom: room ? roomSnapshot(room, userId) : null,
     invitedRooms: invites,
   };
 }
@@ -592,15 +995,14 @@ async function emitRoomSync(roomId: string, extraUserIds: string[] = []): Promis
   const targets = new Set(extraUserIds);
 
   if (!room) {
+    runtimeGames.delete(roomId);
+    clearRoomActivity(roomId);
     for (const userId of targets) {
       await emitUserSync(userId);
     }
     io.to(roomChannel(roomId)).emit("multiplayer:deleted", { roomId });
     return;
   }
-
-  const snapshot = roomSnapshot(room);
-  io.to(roomChannel(room.id)).emit("multiplayer:room", snapshot);
 
   for (const member of room.memberships) {
     targets.add(member.userId);
@@ -686,7 +1088,7 @@ function clearAuthCookie(reply: FastifyReply): void {
 }
 
 function optionAnimeIdsForRoom(room: RoomWithRelations): string[] {
-  return parseRoomAnimeIds(room.selectedAnimeIds);
+  return parseRoomGameplaySettings(room.selectedAnimeIds).selectedAnimeIds;
 }
 
 function questionIndicesForRoom(room: RoomWithRelations): number[] {
@@ -725,7 +1127,8 @@ function createRoomRounds(
     const deckValue = deck[position];
     const questionIndex = questionIndices[deckValue];
     const question = dataset.questions[questionIndex];
-    if (!question) continue;
+    const safeQuestion = safeQuestionsByIndex[questionIndex];
+    if (!question || !safeQuestion) continue;
 
     const randomIndex = createSeededRandomIndex((seed + position + 1) >>> 0);
     const options = pickOptions(question.correctAnimeId, selectedAnimeIds, {
@@ -736,8 +1139,8 @@ function createRoomRounds(
 
     rounds.push({
       questionIndex,
-      questionId: question.id,
-      questionImage: question.image,
+      questionId: safeQuestion.id,
+      questionImage: safeQuestion.image,
       correctAnimeId: question.correctAnimeId,
       optionAnimeIds: options,
     });
@@ -746,11 +1149,44 @@ function createRoomRounds(
   return rounds;
 }
 
+function registerRoundFirstCorrect(runtime: RuntimeGame): void {
+  let winnerUserId: string | null = null;
+  let winnerElapsedMs = Number.POSITIVE_INFINITY;
+  let winnerAnsweredAt = Number.POSITIVE_INFINITY;
+
+  for (const userId of runtime.playerIds) {
+    const answer = runtime.responses[userId];
+    if (!answer || !answer.isCorrect) continue;
+
+    if (
+      answer.elapsedMs < winnerElapsedMs ||
+      (answer.elapsedMs === winnerElapsedMs && answer.answeredAt < winnerAnsweredAt) ||
+      (answer.elapsedMs === winnerElapsedMs &&
+        answer.answeredAt === winnerAnsweredAt &&
+        winnerUserId !== null &&
+        userId < winnerUserId)
+    ) {
+      winnerUserId = userId;
+      winnerElapsedMs = answer.elapsedMs;
+      winnerAnsweredAt = answer.answeredAt;
+    }
+  }
+
+  if (!winnerUserId) return;
+  runtime.firstCorrectByUser[winnerUserId] =
+    (runtime.firstCorrectByUser[winnerUserId] ?? 0) + 1;
+}
+
 function moveRuntimeToReveal(runtime: RuntimeGame, now: number): void {
+  registerRoundFirstCorrect(runtime);
   runtime.phase = "reveal";
   runtime.revealResponses = { ...runtime.responses };
   runtime.answerDeadlineAt = null;
   runtime.revealUntilAt = now + runtime.revealTimerSec * 1000;
+  runtime.frameShowAt = null;
+  runtime.frameHideAt = null;
+  runtime.frameSyncTimeoutAt = null;
+  runtime.frameLoadedUserIds.clear();
 }
 
 function moveRuntimeToNextRoundOrFinish(runtime: RuntimeGame, now: number): void {
@@ -760,6 +1196,10 @@ function moveRuntimeToNextRoundOrFinish(runtime: RuntimeGame, now: number): void
     runtime.finishedAt = now;
     runtime.answerDeadlineAt = null;
     runtime.revealUntilAt = null;
+    runtime.frameShowAt = null;
+    runtime.frameHideAt = null;
+    runtime.frameSyncTimeoutAt = null;
+    runtime.frameLoadedUserIds.clear();
     return;
   }
 
@@ -770,6 +1210,7 @@ function moveRuntimeToNextRoundOrFinish(runtime: RuntimeGame, now: number): void
   runtime.revealUntilAt = null;
   runtime.responses = {};
   runtime.revealResponses = {};
+  initRuntimeQuickFrameWindow(runtime, now);
 }
 
 function activeAnsweredCount(runtime: RuntimeGame): number {
@@ -779,6 +1220,28 @@ function activeAnsweredCount(runtime: RuntimeGame): number {
     if (playerSet.has(userId)) answeredCount += 1;
   }
   return answeredCount;
+}
+
+function tryActivateQuickFrameWindow(runtime: RuntimeGame, now: number): boolean {
+  if (
+    !shouldActivateQuickFrameWindow({
+      enabled: runtime.quickFrameMode,
+      phase: runtime.phase,
+      isPaused: runtime.isPaused,
+      frameShowAt: runtime.frameShowAt,
+      frameHideAt: runtime.frameHideAt,
+      frameSyncTimeoutAt: runtime.frameSyncTimeoutAt,
+      now,
+    })
+  ) {
+    return false;
+  }
+
+  const showAt = now + FRAME_SYNC_SCHEDULE_LEAD_MS;
+  runtime.frameShowAt = showAt;
+  runtime.frameHideAt = showAt + runtime.quickFrameDurationMs;
+  runtime.frameSyncTimeoutAt = null;
+  return true;
 }
 
 async function applyMissedRoundAnswers(
@@ -853,10 +1316,11 @@ async function saveGameHistory(roomId: string, runtime: RuntimeGame, now: number
         userId: member.userId,
         login: displayLogin,
         nickname: displayLogin,
-        avatarId: member.user.avatarId,
+        avatarId: sanitizeAvatarValue(member.user.avatarId),
         score: member.score,
         answered: member.answered,
         correct: member.correct,
+        firstCorrect: runtime.firstCorrectByUser[member.userId] ?? 0,
         totalAnswerMs: member.totalAnswerMs,
       };
     }),
@@ -887,12 +1351,14 @@ async function applyRuntimeProgress(
 
     if (playerCount > 0 && answeredCount >= playerCount) {
       moveRuntimeToReveal(runtime, now);
+      markRoomActivity(roomId, now);
       return true;
     }
 
     if (answeredCount >= required && answeredCount < playerCount) {
       if (runtime.answerDeadlineAt === null) {
         runtime.answerDeadlineAt = now + runtime.answerTimerSec * 1000;
+        markRoomActivity(roomId, now);
         return true;
       }
     }
@@ -900,6 +1366,7 @@ async function applyRuntimeProgress(
     if (runtime.answerDeadlineAt !== null && now >= runtime.answerDeadlineAt) {
       await applyMissedRoundAnswers(roomId, runtime, now);
       moveRuntimeToReveal(runtime, now);
+      markRoomActivity(roomId, now);
       return true;
     }
     return false;
@@ -920,11 +1387,45 @@ async function applyRuntimeProgress(
         });
         await saveGameHistory(roomId, runtime, now);
       }
+      markRoomActivity(roomId, now);
       return true;
     }
   }
 
   return false;
+}
+
+async function handleUserFrameLoaded(
+  userId: string,
+  payload: unknown
+): Promise<void> {
+  if (typeof payload !== "object" || payload === null) return;
+  const body = payload as Record<string, unknown>;
+  const roomId = typeof body.roomId === "string" ? body.roomId.trim() : "";
+  const questionId = typeof body.questionId === "string" ? body.questionId.trim() : "";
+  if (!roomId || !questionId) return;
+
+  const room = await findRoomById(roomId);
+  if (!room) return;
+  if (!room.memberships.some((member) => member.userId === userId)) return;
+  if (room.status !== RoomStatus.PLAYING) return;
+
+  const runtime = runtimeGames.get(roomId);
+  if (!runtime) return;
+  if (!runtime.quickFrameMode) return;
+  if (runtime.phase !== "answering" || runtime.isPaused) return;
+
+  const round = runtime.rounds[runtime.currentRound];
+  if (!round || round.questionId !== questionId) return;
+  if (runtime.frameShowAt !== null || runtime.frameHideAt !== null) return;
+
+  runtime.frameLoadedUserIds.add(userId);
+  markRoomActivity(roomId);
+
+  const changed = tryActivateQuickFrameWindow(runtime, Date.now());
+  if (!changed) return;
+
+  await emitRoomSync(roomId);
 }
 
 function pauseRuntimeForOwnerDisconnect(runtime: RuntimeGame, now: number): void {
@@ -988,6 +1489,135 @@ async function cleanupGuestUserIfUnused(userId: string): Promise<void> {
   }
 }
 
+async function deleteRoomWithCleanup(room: RoomWithRelations): Promise<void> {
+  const roomId = room.id;
+  const memberIds = room.memberships.map((item) => item.userId);
+  const invitedIds = room.directInvites.map((item) => item.userId);
+
+  try {
+    await prisma.room.delete({
+      where: { id: roomId },
+    });
+  } catch (error) {
+    if (
+      !(error instanceof Prisma.PrismaClientKnownRequestError) ||
+      error.code !== "P2025"
+    ) {
+      throw error;
+    }
+  }
+
+  runtimeGames.delete(roomId);
+  clearRoomActivity(roomId);
+  clearLobbyResetRequest(roomId);
+
+  for (const memberId of memberIds) {
+    leaveUserSocketsFromRoom(memberId, roomId);
+    await cleanupGuestUserIfUnused(memberId);
+  }
+
+  await emitRoomSync(roomId, [...memberIds, ...invitedIds]);
+}
+
+async function processLobbyResetRequests(now: number): Promise<void> {
+  if (lobbyResetRequests.size === 0) return;
+
+  const entries = Array.from(lobbyResetRequests.entries());
+  for (const [roomId, request] of entries) {
+    const room = await findRoomById(roomId);
+    if (!room) {
+      clearLobbyResetRequest(roomId);
+      continue;
+    }
+    if (room.status !== RoomStatus.FINISHED) {
+      clearLobbyResetRequest(roomId);
+      continue;
+    }
+    if (!isLobbyResetExpired(request.requestedAt, now, LOBBY_RESET_OWNER_WAIT_MS)) {
+      continue;
+    }
+
+    const nextOwnerUserId = pickLobbyResetTransferOwner(
+      room.memberships.map((member) => ({
+        userId: member.userId,
+        isOwner: member.userId === room.ownerId,
+        isOnline: member.isOnline || isUserOnline(member.userId),
+      }))
+    );
+    if (!nextOwnerUserId) {
+      continue;
+    }
+
+    await prisma.room.update({
+      where: { id: room.id },
+      data: {
+        ownerId: nextOwnerUserId,
+      },
+    });
+
+    const runtime = runtimeGames.get(room.id);
+    if (runtime) {
+      runtime.ownerUserId = nextOwnerUserId;
+      runtime.isPaused = false;
+      runtime.pauseUntilAt = null;
+      runtime.pausedRemainingAnswerMs = null;
+      runtime.pausedRemainingRevealMs = null;
+    }
+
+    clearLobbyResetRequest(room.id);
+    markRoomActivity(room.id, now);
+    await emitRoomSync(room.id, [room.ownerId, nextOwnerUserId]);
+  }
+}
+
+async function cleanupInactiveRooms(now: number): Promise<void> {
+  const inactiveRoomIds = collectInactiveRoomIds(
+    roomLastActivityAt,
+    now,
+    ROOM_INACTIVITY_TTL_MS
+  );
+
+  for (const roomId of inactiveRoomIds) {
+    const latestActivityAt = roomLastActivityAt.get(roomId);
+    if (
+      latestActivityAt !== undefined &&
+      now - latestActivityAt < ROOM_INACTIVITY_TTL_MS
+    ) {
+      continue;
+    }
+
+    const room = await findRoomById(roomId);
+    if (!room) {
+      runtimeGames.delete(roomId);
+      clearRoomActivity(roomId);
+      continue;
+    }
+    const refreshedActivityAt = roomLastActivityAt.get(roomId);
+    if (
+      refreshedActivityAt !== undefined &&
+      now - refreshedActivityAt < ROOM_INACTIVITY_TTL_MS
+    ) {
+      continue;
+    }
+
+    await deleteRoomWithCleanup(room);
+  }
+}
+
+async function hydrateRoomActivityMap(): Promise<void> {
+  const rooms = await prisma.room.findMany({
+    select: {
+      id: true,
+      updatedAt: true,
+    },
+  });
+  const now = Date.now();
+  for (const room of rooms) {
+    const updatedAtMs = room.updatedAt.getTime();
+    roomLastActivityAt.set(room.id, Number.isFinite(updatedAtMs) ? updatedAtMs : now);
+  }
+}
+
 async function removeMemberFromRoom(input: {
   roomId: string;
   userId: string;
@@ -1033,15 +1663,26 @@ async function removeMemberFromRoom(input: {
     },
   });
 
+  const pendingLobbyReset = lobbyResetRequests.get(room.id);
+  if (
+    pendingLobbyReset &&
+    (pendingLobbyReset.requestedByUserId === input.userId || room.ownerId === input.userId)
+  ) {
+    clearLobbyResetRequest(room.id);
+  }
+
   const runtime = runtimeGames.get(room.id);
   if (runtime) {
     delete runtime.responses[input.userId];
     delete runtime.revealResponses[input.userId];
+    delete runtime.firstCorrectByUser[input.userId];
   }
 
   let updatedRoom = await findRoomById(room.id);
   if (!updatedRoom) {
     runtimeGames.delete(room.id);
+    clearRoomActivity(room.id);
+    clearLobbyResetRequest(room.id);
     await cleanupGuestUserIfUnused(input.userId);
     return ok({ room: null, deleted: true });
   }
@@ -1051,6 +1692,8 @@ async function removeMemberFromRoom(input: {
       where: { id: updatedRoom.id },
     });
     runtimeGames.delete(updatedRoom.id);
+    clearRoomActivity(updatedRoom.id);
+    clearLobbyResetRequest(updatedRoom.id);
     await cleanupGuestUserIfUnused(input.userId);
     return ok({ room: null, deleted: true });
   }
@@ -1065,6 +1708,8 @@ async function removeMemberFromRoom(input: {
         where: { id: updatedRoom.id },
       });
       runtimeGames.delete(updatedRoom.id);
+      clearRoomActivity(updatedRoom.id);
+      clearLobbyResetRequest(updatedRoom.id);
       await cleanupGuestUserIfUnused(input.userId);
       return ok({ room: null, deleted: true });
     }
@@ -1079,6 +1724,8 @@ async function removeMemberFromRoom(input: {
     updatedRoom = await findRoomById(updatedRoom.id);
     if (!updatedRoom) {
       runtimeGames.delete(room.id);
+      clearRoomActivity(room.id);
+      clearLobbyResetRequest(room.id);
       await cleanupGuestUserIfUnused(input.userId);
       return ok({ room: null, deleted: true });
     }
@@ -1101,6 +1748,15 @@ async function removeMemberFromRoom(input: {
     }
   }
 
+  if (!updatedRoom) {
+    runtimeGames.delete(room.id);
+    clearRoomActivity(room.id);
+    clearLobbyResetRequest(room.id);
+    await cleanupGuestUserIfUnused(input.userId);
+    return ok({ room: null, deleted: true });
+  }
+
+  markRoomActivity(updatedRoom.id);
   await cleanupGuestUserIfUnused(input.userId);
   return ok({ room: updatedRoom, deleted: false });
 }
@@ -1111,6 +1767,12 @@ async function tickRoomRuntimes(): Promise<void> {
 
   try {
     const now = Date.now();
+    if (now - lastPresenceSweepAt >= PRESENCE_SWEEP_INTERVAL_MS) {
+      lastPresenceSweepAt = now;
+      await cleanupStaleSockets(now);
+      await processLobbyResetRequests(now);
+    }
+
     const roomIds = Array.from(runtimeGames.keys());
 
     for (const roomId of roomIds) {
@@ -1132,8 +1794,9 @@ async function tickRoomRuntimes(): Promise<void> {
         }
       }
 
+      const quickFrameChanged = tryActivateQuickFrameWindow(runtime, now);
       const changed = await applyRuntimeProgress(roomId, runtime, now);
-      if (!changed) continue;
+      if (!changed && !quickFrameChanged) continue;
 
       if (runtime.phase === "finished") {
         await prisma.room.update({
@@ -1147,6 +1810,11 @@ async function tickRoomRuntimes(): Promise<void> {
       }
       await emitRoomSync(roomId);
     }
+
+    if (now - lastInactivitySweepAt >= ROOM_INACTIVITY_SWEEP_INTERVAL_MS) {
+      lastInactivitySweepAt = now;
+      await cleanupInactiveRooms(now);
+    }
   } finally {
     tickLocked = false;
   }
@@ -1158,9 +1826,21 @@ async function cleanupUserRoomOnDisconnect(userId: string): Promise<void> {
     await cleanupGuestUserIfUnused(userId);
     return;
   }
+  const member = room.memberships.find((item) => item.userId === userId);
+  if (!member) {
+    await cleanupGuestUserIfUnused(userId);
+    return;
+  }
+
+  markRoomActivity(room.id);
 
   if (room.status === RoomStatus.PLAYING) {
-    if (room.ownerId === userId) {
+    const shouldRemove = shouldRemoveDisconnectedMember({
+      roomStatus: "playing",
+      isOwner: room.ownerId === userId,
+      isGuest: member.user.isGuest,
+    });
+    if (!shouldRemove && room.ownerId === userId) {
       const runtime = runtimeGames.get(room.id);
       if (runtime && runtime.phase !== "finished") {
         pauseRuntimeForOwnerDisconnect(runtime, Date.now());
@@ -1176,10 +1856,11 @@ async function cleanupUserRoomOnDisconnect(userId: string): Promise<void> {
       }
     }
 
-    // During an active game non-owners stay in lobby when disconnected,
-    // so they can reconnect and continue from the current round.
-    await emitRoomSync(room.id, [userId]);
-    return;
+    if (!shouldRemove) {
+      // Registered non-owners in active game may reconnect and continue.
+      await emitRoomSync(room.id, [userId]);
+      return;
+    }
   }
 
   const removed = await removeMemberFromRoom({
@@ -1231,6 +1912,7 @@ async function leaveCurrentLobbyForUser(userId: string): Promise<ActionResult<nu
           pauseUntil: runtime.pauseUntilAt ? new Date(runtime.pauseUntilAt) : null,
         },
       });
+      markRoomActivity(room.id);
       leaveUserSocketsFromRoom(userId, room.id);
       await emitRoomSync(room.id, [userId]);
       return ok(null);
@@ -1271,8 +1953,10 @@ function tokenFromSocket(socket: Socket<never, never, never, SocketData>): strin
 
 async function bootstrap(): Promise<void> {
   dataset = await loadDataset();
+  rebuildSafeQuestionAccessState();
   datasetAnimeIds = dataset.anime.map((item) => item.id);
   datasetAnimeSet = new Set(datasetAnimeIds);
+  await hydrateRoomActivityMap();
 
   const app = Fastify({
     logger: true,
@@ -1315,6 +1999,7 @@ async function bootstrap(): Promise<void> {
         return;
       }
       socket.data.userId = user.id;
+      socket.data.lastHeartbeatAt = Date.now();
       next();
     } catch (error) {
       next(error instanceof Error ? error : new Error("Unauthorized"));
@@ -1325,11 +2010,23 @@ async function bootstrap(): Promise<void> {
     const userId = socket.data.userId;
     addOnlineSocket(userId, socket.id);
     socket.join(userChannel(userId));
+    socket.data.lastHeartbeatAt = Date.now();
+
+    socket.on("multiplayer:heartbeat", () => {
+      socket.data.lastHeartbeatAt = Date.now();
+    });
+
+    socket.on("multiplayer:frame-loaded", (payload: unknown) => {
+      void handleUserFrameLoaded(userId, payload).catch((error) => {
+        app.log.error(error);
+      });
+    });
 
     void (async () => {
       await setMemberOnlineState(userId, true, socket.id);
       const room = await findRoomByUserId(userId);
       if (room) {
+        markRoomActivity(room.id);
         socket.join(roomChannel(room.id));
         refreshRuntimeFromRoom(room);
 
@@ -1356,12 +2053,7 @@ async function bootstrap(): Promise<void> {
     });
 
     socket.on("disconnect", () => {
-      void (async () => {
-        removeOnlineSocket(userId, socket.id);
-        if (isUserOnline(userId)) return;
-        await setMemberOnlineState(userId, false, null);
-        await cleanupUserRoomOnDisconnect(userId);
-      })().catch((error) => {
+      void finalizeSocketDisconnect(userId, socket.id).catch((error) => {
         app.log.error(error);
       });
     });
@@ -1369,10 +2061,41 @@ async function bootstrap(): Promise<void> {
 
   app.get("/api/health", async () => ({ ok: true }));
 
+  app.get("/api/dataset", async () => ({
+    anime: dataset.anime,
+    questions: publicDatasetQuestions,
+  }));
+
+  app.get("/api/frame/:questionId", async (request: FastifyRequest, reply: FastifyReply) => {
+    const params = request.params as { questionId?: string };
+    const questionId = typeof params.questionId === "string" ? params.questionId.trim() : "";
+    if (!questionId) {
+      reply.status(404);
+      return reply.send();
+    }
+
+    const frameEntry = frameFilesByQuestionId.get(questionId);
+    if (!frameEntry) {
+      reply.status(404);
+      return reply.send();
+    }
+
+    try {
+      const imageBuffer = await readFile(frameEntry.absolutePath);
+      reply.header("cache-control", "public, max-age=31536000, immutable");
+      reply.type(frameEntry.mimeType);
+      return reply.send(imageBuffer);
+    } catch {
+      reply.status(404);
+      return reply.send();
+    }
+  });
+
   app.get("/api/auth/rules", async () => ({
     authValidation: {
       ...authRules,
       avatars: AVATAR_IDS,
+      customAvatarMaxBytes: CUSTOM_AVATAR_MAX_BYTES,
     },
   }));
 
@@ -1396,6 +2119,48 @@ async function bootstrap(): Promise<void> {
     reply.send({ session });
   });
 
+  app.post(
+    "/api/auth/profile/avatar",
+    { preHandler: requireAuth },
+    async (request: AuthRequest, reply: FastifyReply) => {
+      const body = roomActionInput(request);
+      const avatarRaw = typeof body.avatarId === "string" ? body.avatarId : "";
+      const avatarDataUrlRaw =
+        typeof body.avatarDataUrl === "string" ? body.avatarDataUrl : "";
+
+      const currentUser = request.authUser!;
+      const avatarResult = resolveAvatarValue({
+        avatarIdRaw: avatarRaw,
+        avatarDataUrlRaw,
+        fallbackSeed: currentUser.login ?? currentUser.nickname ?? currentUser.id,
+      });
+      if (!avatarResult.ok) {
+        reply.status(400).send({ error: avatarResult.error });
+        return;
+      }
+
+      const updatedUser = await prisma.user.update({
+        where: { id: currentUser.id },
+        data: {
+          avatarId: avatarResult.value,
+          lastSeenAt: new Date(),
+        },
+      });
+
+      const room = await findRoomByUserId(currentUser.id);
+      if (room) {
+        markRoomActivity(room.id);
+        await emitRoomSync(room.id);
+      } else {
+        await emitUserSync(currentUser.id);
+      }
+
+      reply.send({
+        user: serializeUser(updatedUser),
+      });
+    }
+  );
+
   const rateLimitConfig = {
     config: {
       rateLimit: {
@@ -1413,6 +2178,8 @@ async function bootstrap(): Promise<void> {
       const loginRaw = typeof body.login === "string" ? body.login : "";
       const password = typeof body.password === "string" ? body.password : "";
       const avatarRaw = typeof body.avatarId === "string" ? body.avatarId : "";
+      const avatarDataUrlRaw =
+        typeof body.avatarDataUrl === "string" ? body.avatarDataUrl : "";
 
       const login = normalizeLogin(loginRaw);
       const loginError = validateLogin(login);
@@ -1437,7 +2204,16 @@ async function bootstrap(): Promise<void> {
       }
 
       const passwordHash = await hashPassword(password);
-      const avatarId = isAvatarId(avatarRaw) ? avatarRaw : pickAvatarFromSeed(login);
+      const avatarResult = resolveAvatarValue({
+        avatarIdRaw: avatarRaw,
+        avatarDataUrlRaw,
+        fallbackSeed: login,
+      });
+      if (!avatarResult.ok) {
+        reply.status(400).send({ error: avatarResult.error });
+        return;
+      }
+      const avatarId = avatarResult.value;
 
       const created = await prisma.user.create({
         data: {
@@ -1512,6 +2288,8 @@ async function bootstrap(): Promise<void> {
   app.post("/api/auth/guest", async (request: FastifyRequest, reply: FastifyReply) => {
     const body = roomActionInput(request);
     const avatarRaw = typeof body.avatarId === "string" ? body.avatarId : "";
+    const avatarDataUrlRaw =
+      typeof body.avatarDataUrl === "string" ? body.avatarDataUrl : "";
     const inviteCode = typeof body.inviteCode === "string" ? body.inviteCode.trim() : "";
     const roomId = typeof body.roomId === "string" ? body.roomId.trim() : "";
 
@@ -1536,7 +2314,16 @@ async function bootstrap(): Promise<void> {
     }
 
     const guestLogin = await generateGuestLogin(room.id);
-    const avatarId = isAvatarId(avatarRaw) ? avatarRaw : pickAvatarFromSeed(guestLogin);
+    const avatarResult = resolveAvatarValue({
+      avatarIdRaw: avatarRaw,
+      avatarDataUrlRaw,
+      fallbackSeed: guestLogin,
+    });
+    if (!avatarResult.ok) {
+      reply.status(400).send({ error: avatarResult.error });
+      return;
+    }
+    const avatarId = avatarResult.value;
     const created = await prisma.user.create({
       data: {
         login: guestLogin,
@@ -1636,7 +2423,7 @@ async function bootstrap(): Promise<void> {
           userId: user.id,
           login: resolveDisplayLogin(user.login, user.nickname),
           nickname: resolveDisplayLogin(user.login, user.nickname),
-          avatarId: user.avatarId,
+          avatarId: sanitizeAvatarValue(user.avatarId),
           isGuest: user.isGuest,
           isOnline: true,
         }));
@@ -1660,6 +2447,8 @@ async function bootstrap(): Promise<void> {
       const revealTimerSec = clampTimerSec(body.revealTimerSec, 6);
       const questionLimit = clampQuestionLimit(body.questionLimit, 20);
       const selectedAnimeIds = normalizeSelectedAnimeIds(body.selectedAnimeIds);
+      const quickFrameMode = Boolean(body.quickFrameMode);
+      const quickFrameDurationMs = clampQuickFrameDurationMs(body.quickFrameDurationMs);
       const inviteCode = await generateUniqueInviteCode();
 
       const now = new Date();
@@ -1673,7 +2462,11 @@ async function bootstrap(): Promise<void> {
           answerTimerSec,
           revealTimerSec,
           roundCount: questionLimit,
-          selectedAnimeIds: JSON.stringify(selectedAnimeIds),
+          selectedAnimeIds: serializeRoomGameplaySettings({
+            selectedAnimeIds,
+            quickFrameMode,
+            quickFrameDurationMs,
+          }),
           memberships: {
             create: {
               userId: user.id,
@@ -1686,8 +2479,9 @@ async function bootstrap(): Promise<void> {
       });
 
       joinUserSocketsToRoom(user.id, room.id);
+      markRoomActivity(room.id, now.getTime());
       await emitRoomSync(room.id, [user.id]);
-      return ok(roomSnapshot(room));
+      return ok(roomSnapshot(room, request.authUser!.id));
     }
   );
 
@@ -1719,8 +2513,9 @@ async function bootstrap(): Promise<void> {
         ...roomWithRelations,
       });
 
+      markRoomActivity(updated.id);
       await emitRoomSync(updated.id);
-      return ok(roomSnapshot(updated));
+      return ok(roomSnapshot(updated, request.authUser!.id));
     }
   );
 
@@ -1741,10 +2536,19 @@ async function bootstrap(): Promise<void> {
         return fail<SnapshotRoom>("Settings can be changed only before game start.");
       }
 
+      const roomSettings = parseRoomGameplaySettings(room.selectedAnimeIds);
       const answerTimerSec = clampTimerSec(body.answerTimerSec, room.answerTimerSec);
       const revealTimerSec = clampTimerSec(body.revealTimerSec, room.revealTimerSec);
       const questionLimit = clampQuestionLimit(body.questionLimit, room.roundCount);
       const selectedAnimeIds = normalizeSelectedAnimeIds(body.selectedAnimeIds, true);
+      const quickFrameMode =
+        typeof body.quickFrameMode === "boolean"
+          ? body.quickFrameMode
+          : roomSettings.quickFrameMode;
+      const quickFrameDurationMs = clampQuickFrameDurationMs(
+        body.quickFrameDurationMs,
+        roomSettings.quickFrameDurationMs
+      );
 
       const updated = await prisma.room.update({
         where: { id: room.id },
@@ -1752,13 +2556,18 @@ async function bootstrap(): Promise<void> {
           answerTimerSec,
           revealTimerSec,
           roundCount: questionLimit,
-          selectedAnimeIds: JSON.stringify(selectedAnimeIds),
+          selectedAnimeIds: serializeRoomGameplaySettings({
+            selectedAnimeIds,
+            quickFrameMode,
+            quickFrameDurationMs,
+          }),
         },
         ...roomWithRelations,
       });
 
+      markRoomActivity(updated.id);
       await emitRoomSync(updated.id);
-      return ok(roomSnapshot(updated));
+      return ok(roomSnapshot(updated, request.authUser!.id));
     }
   );
 
@@ -1815,8 +2624,9 @@ async function bootstrap(): Promise<void> {
 
       const updated = await findRoomById(roomId);
       if (!updated) return fail<SnapshotRoom>("Room not found.");
+      markRoomActivity(roomId);
       await emitRoomSync(roomId, [targetUserId]);
-      return ok(roomSnapshot(updated));
+      return ok(roomSnapshot(updated, request.authUser!.id));
     }
   );
 
@@ -1879,8 +2689,9 @@ async function bootstrap(): Promise<void> {
       const updated = await findRoomById(room.id);
       if (!updated) return fail<SnapshotRoom>("Room not found.");
       refreshRuntimeFromRoom(updated);
+      markRoomActivity(room.id);
       await emitRoomSync(room.id, [user.id]);
-      return ok(roomSnapshot(updated));
+      return ok(roomSnapshot(updated, request.authUser!.id));
     }
   );
 
@@ -1930,8 +2741,9 @@ async function bootstrap(): Promise<void> {
       if (!updated) return fail<SnapshotRoom>("Room not found.");
 
       refreshRuntimeFromRoom(updated);
+      markRoomActivity(room.id);
       await emitRoomSync(room.id, [user.id]);
-      return ok(roomSnapshot(updated));
+      return ok(roomSnapshot(updated, request.authUser!.id));
     }
   );
 
@@ -1956,7 +2768,7 @@ async function bootstrap(): Promise<void> {
       if (removed.value.deleted || !removed.value.room) {
         return ok(null);
       }
-      return ok(roomSnapshot(removed.value.room));
+      return ok(roomSnapshot(removed.value.room, request.authUser!.id));
     }
   );
 
@@ -1982,19 +2794,7 @@ async function bootstrap(): Promise<void> {
         return fail<null>("Only owner can delete room.");
       }
 
-      const memberIds = room.memberships.map((item) => item.userId);
-      const invitedIds = room.directInvites.map((item) => item.userId);
-
-      await prisma.room.delete({
-        where: { id: roomId },
-      });
-      runtimeGames.delete(roomId);
-
-      for (const memberId of memberIds) {
-        leaveUserSocketsFromRoom(memberId, roomId);
-        await cleanupGuestUserIfUnused(memberId);
-      }
-      await emitRoomSync(roomId, [...memberIds, ...invitedIds]);
+      await deleteRoomWithCleanup(room);
       return ok(null);
     }
   );
@@ -2036,7 +2836,7 @@ async function bootstrap(): Promise<void> {
       if (!removed.value.room || removed.value.deleted) {
         return ok(null);
       }
-      return ok(roomSnapshot(removed.value.room));
+      return ok(roomSnapshot(removed.value.room, request.authUser!.id));
     }
   );
 
@@ -2080,8 +2880,10 @@ async function bootstrap(): Promise<void> {
         runtime.pausedRemainingRevealMs = null;
       }
 
+      clearLobbyResetRequest(room.id);
+      markRoomActivity(room.id);
       await emitRoomSync(room.id);
-      return ok(roomSnapshot(updated));
+      return ok(roomSnapshot(updated, request.authUser!.id));
     }
   );
 
@@ -2114,6 +2916,7 @@ async function bootstrap(): Promise<void> {
       if (rounds.length === 0) {
         return fail<SnapshotRoom>("Failed to generate rounds.");
       }
+      const roomSettings = parseRoomGameplaySettings(room.selectedAnimeIds);
 
       const now = Date.now();
       await prisma.roomMember.updateMany({
@@ -2141,12 +2944,21 @@ async function bootstrap(): Promise<void> {
         },
       });
 
-      runtimeGames.set(room.id, {
+      const runtime: RuntimeGame = {
         roomId: room.id,
         ownerUserId: room.ownerId,
         playerIds: room.memberships.map((member) => member.userId),
         answerTimerSec: room.answerTimerSec,
         revealTimerSec: room.revealTimerSec,
+        quickFrameMode: roomSettings.quickFrameMode,
+        quickFrameDurationMs: roomSettings.quickFrameDurationMs,
+        frameSyncTimeoutAt: null,
+        frameShowAt: null,
+        frameHideAt: null,
+        frameLoadedUserIds: new Set<string>(),
+        firstCorrectByUser: Object.fromEntries(
+          room.memberships.map((member) => [member.userId, 0])
+        ),
         seed: makeSeed(),
         rounds,
         currentRound: 0,
@@ -2161,13 +2973,17 @@ async function bootstrap(): Promise<void> {
         pauseUntilAt: null,
         pausedRemainingAnswerMs: null,
         pausedRemainingRevealMs: null,
-      });
+      };
+      initRuntimeQuickFrameWindow(runtime, now);
+      runtimeGames.set(room.id, runtime);
+      clearLobbyResetRequest(room.id);
+      markRoomActivity(room.id, now);
 
       const updated = await findRoomById(room.id);
       if (!updated) return fail<SnapshotRoom>("Room not found.");
 
       await emitRoomSync(room.id);
-      return ok(roomSnapshot(updated));
+      return ok(roomSnapshot(updated, request.authUser!.id));
     }
   );
 
@@ -2199,6 +3015,13 @@ async function bootstrap(): Promise<void> {
       if (runtime.isPaused) {
         return fail<SnapshotRoom>("Game is paused while waiting for owner reconnect.");
       }
+      const now = Date.now();
+      if (
+        runtime.quickFrameMode &&
+        (runtime.frameShowAt === null || now < runtime.frameShowAt)
+      ) {
+        return fail<SnapshotRoom>("Frame is not visible yet.");
+      }
       if (runtime.responses[request.authUser!.id]) {
         return fail<SnapshotRoom>("Answer already submitted.");
       }
@@ -2211,7 +3034,6 @@ async function bootstrap(): Promise<void> {
         return fail<SnapshotRoom>("Invalid answer option.");
       }
 
-      const now = Date.now();
       const elapsedMs = Math.max(0, Math.round(now - runtime.roundStartedAt));
       const isCorrect = animeId === round.correctAnimeId;
 
@@ -2250,12 +3072,13 @@ async function bootstrap(): Promise<void> {
         },
       });
 
+      markRoomActivity(room.id, now);
       await applyRuntimeProgress(room.id, runtime, now);
       const updated = await findRoomById(room.id);
       if (!updated) return fail<SnapshotRoom>("Room not found.");
 
       await emitRoomSync(room.id);
-      return ok(roomSnapshot(updated));
+      return ok(roomSnapshot(updated, request.authUser!.id));
     }
   );
 
@@ -2269,14 +3092,31 @@ async function bootstrap(): Promise<void> {
 
       const room = await findRoomById(roomId);
       if (!room) return fail<SnapshotRoom>("Room not found.");
-      if (room.ownerId !== request.authUser!.id) {
-        return fail<SnapshotRoom>("Only owner can reset room.");
-      }
       if (room.status !== RoomStatus.FINISHED) {
         return fail<SnapshotRoom>("Room is not finished.");
       }
+      const requesterId = request.authUser!.id;
+      if (!room.memberships.some((member) => member.userId === requesterId)) {
+        return fail<SnapshotRoom>("You are not in this room.");
+      }
+
+      if (room.ownerId !== requesterId) {
+        const existingRequest = lobbyResetRequests.get(room.id);
+        if (!existingRequest) {
+          lobbyResetRequests.set(room.id, {
+            requestedByUserId: requesterId,
+            requestedAt: Date.now(),
+          });
+          await emitRoomSync(room.id);
+        }
+        markRoomActivity(room.id);
+        const updatedRoom = await findRoomById(room.id);
+        if (!updatedRoom) return fail<SnapshotRoom>("Room not found.");
+        return ok(roomSnapshot(updatedRoom, requesterId));
+      }
 
       runtimeGames.delete(room.id);
+      clearLobbyResetRequest(room.id);
 
       await prisma.roomMember.updateMany({
         where: { roomId: room.id },
@@ -2298,8 +3138,9 @@ async function bootstrap(): Promise<void> {
         ...roomWithRelations,
       });
 
+      markRoomActivity(room.id);
       await emitRoomSync(room.id);
-      return ok(roomSnapshot(updated));
+      return ok(roomSnapshot(updated, request.authUser!.id));
     }
   );
 

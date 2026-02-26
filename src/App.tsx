@@ -4,10 +4,11 @@ import Game, { type SessionResult } from "./components/Game";
 import Home from "./components/Home";
 import Menu from "./components/Menu";
 import Multiplayer from "./components/Multiplayer";
+import ProfileMenu from "./components/ProfileMenu";
 import Results from "./components/Results";
 import RoutePlaceholder from "./components/RoutePlaceholder";
 import AvatarImage from "./components/AvatarImage";
-import { logoutSession, restoreAuthSession, type AuthSession } from "./lib/auth";
+import { logoutSession, restoreAuthSession, type AuthSession, type AuthUser } from "./lib/auth";
 import { loadDataset, type Dataset } from "./lib/data";
 import {
   leaveCurrentLobby,
@@ -36,6 +37,11 @@ import {
   getPlayableAnime,
   sanitizeSelectedAnimeIds,
 } from "./lib/title-pools";
+import { i18n } from "./lib/i18n";
+import {
+  QUICK_FRAME_DEFAULT_DURATION_MS,
+  clampQuickFrameDurationMs,
+} from "./lib/quick-frame-mode";
 
 const DEFAULT_SESSION_LENGTH = 20;
 
@@ -44,6 +50,8 @@ type FrameViewState = "menu" | "game" | "results";
 type StartConfig = {
   length: number | null;
   selectedAnimeIds: string[];
+  quickFrameMode: boolean;
+  quickFrameDurationMs: number;
 };
 
 function readInitialRoute(): AppRoute {
@@ -52,6 +60,8 @@ function readInitialRoute(): AppRoute {
 }
 
 export default function App() {
+  const t = i18n.app;
+  const common = i18n.common;
   const [dataset, setDataset] = useState<Dataset | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -68,6 +78,15 @@ export default function App() {
   });
   const [selectedAnimeIds, setSelectedAnimeIds] = useState<string[]>(() => {
     return loadSettings()?.selectedAnimeIds ?? [];
+  });
+  const [quickFrameMode, setQuickFrameMode] = useState<boolean>(() => {
+    return loadSettings()?.quickFrameMode ?? false;
+  });
+  const [quickFrameDurationMs, setQuickFrameDurationMs] = useState<number>(() => {
+    return clampQuickFrameDurationMs(
+      loadSettings()?.quickFrameDurationMs,
+      QUICK_FRAME_DEFAULT_DURATION_MS
+    );
   });
 
   useEffect(() => {
@@ -95,7 +114,7 @@ export default function App() {
     loadDataset()
       .then((data) => {
         if (!data.anime.length || !data.questions.length) {
-          throw new Error("Dataset is empty. Check /public/data files.");
+          throw new Error(t.datasetEmptyError);
         }
 
         const seenIds = new Set(loadSeenIds());
@@ -131,6 +150,13 @@ export default function App() {
             ) {
               setSelectedAnimeIds(storedSelected);
               setSessionLength(stored.sessionLength ?? sessionLength);
+              setQuickFrameMode(stored.quickFrameMode ?? false);
+              setQuickFrameDurationMs(
+                clampQuickFrameDurationMs(
+                  stored.quickFrameDurationMs,
+                  QUICK_FRAME_DEFAULT_DURATION_MS
+                )
+              );
               setResumeSession(stored);
               setFrameView("game");
               const summary = loadLastSummary();
@@ -246,7 +272,7 @@ export default function App() {
     return (
       <div className="app">
         <section className="panel">
-          <div className="title">Loading...</div>
+          <div className="title">{t.loading}</div>
         </section>
       </div>
     );
@@ -256,12 +282,9 @@ export default function App() {
     return (
       <div className="app">
         <section className="panel">
-          <h1 className="title">Failed to load dataset</h1>
+          <h1 className="title">{t.failedDatasetTitle}</h1>
           <p>{errorMessage}</p>
-          <p>
-            Check <code>/public/data/anime.json</code> and{" "}
-            <code>/public/data/questions.json</code>.
-          </p>
+          <p>{t.failedDatasetHint}</p>
         </section>
       </div>
     );
@@ -288,7 +311,7 @@ export default function App() {
             className="btn btn--ghost account__home"
             onClick={() => navigate("/")}
           >
-            Home
+            {common.home}
           </button>
           <div className="account__main">
             <AvatarImage
@@ -299,14 +322,17 @@ export default function App() {
               <strong>{authSession.user.login ?? authSession.user.nickname}</strong>
               <span>
                 {authSession.user.isGuest
-                  ? "guest account"
-                  : "registered account"}
+                  ? common.guestAccount
+                  : common.registeredAccount}
               </span>
             </div>
           </div>
-          <button type="button" className="btn" onClick={handleLogout}>
-            Logout
-          </button>
+          <div className="account__actions">
+            <ProfileMenu user={authSession.user} onUpdated={handleUserUpdated} />
+            <button type="button" className="btn" onClick={handleLogout}>
+              {common.logout}
+            </button>
+          </div>
         </header>
       )}
 
@@ -328,6 +354,8 @@ export default function App() {
             <Menu
               defaultLength={sessionLength}
               defaultSelectedAnimeIds={effectiveSelectedAnimeIds}
+              defaultQuickFrameMode={quickFrameMode}
+              defaultQuickFrameDurationMs={quickFrameDurationMs}
               titles={playableAnime}
               onBack={() => navigate("/")}
               onStart={handleStart}
@@ -342,20 +370,22 @@ export default function App() {
                   questions={filteredDataset.questions}
                   sessionLength={sessionLength}
                   selectedAnimeIds={effectiveSelectedAnimeIds}
+                  quickFrameMode={quickFrameMode}
+                  quickFrameDurationMs={quickFrameDurationMs}
                   resumeSession={resumeSession}
                   onComplete={handleComplete}
                   onExit={handleExit}
                 />
               ) : (
                 <section className="panel">
-                  <h1 className="title">No questions for selected pool</h1>
-                  <p>Change title filters and try again.</p>
+                  <h1 className="title">{t.noQuestionsForPoolTitle}</h1>
+                  <p>{t.noQuestionsForPoolDescription}</p>
                   <button
                     type="button"
                     className="btn btn--primary"
                     onClick={() => setFrameView("menu")}
                   >
-                    Back to settings
+                    {t.backToSettings}
                   </button>
                 </section>
               )}
@@ -379,6 +409,8 @@ export default function App() {
                 handleStart({
                   length: results.sessionLength,
                   selectedAnimeIds: effectiveSelectedAnimeIds,
+                  quickFrameMode,
+                  quickFrameDurationMs,
                 })
               }
             />
@@ -392,16 +424,17 @@ export default function App() {
           anime={dataset.anime}
           onBack={() => navigate("/")}
           onLogout={handleLogout}
+          onUserUpdated={handleUserUpdated}
         />
       )}
 
       {routePath === "/game/opening" && (
         <RoutePlaceholder
-          badge="Mode: opening"
-          title="Guess anime by opening"
-          description="Route placeholder. Audio game logic will be added later."
+          badge={t.openingBadge}
+          title={t.openingTitle}
+          description={t.openingDescription}
           onBack={() => navigate("/")}
-          actionLabel="Go to frame mode"
+          actionLabel={t.openingAction}
           onAction={() => {
             setFrameView("menu");
             navigate("/game/frame");
@@ -411,11 +444,11 @@ export default function App() {
 
       {routePath === "/tier-list" && (
         <RoutePlaceholder
-          badge="Section: tier-list"
-          title="Tier-list"
-          description="Placeholder route for future tier-list management."
+          badge={t.tierBadge}
+          title={t.tierTitle}
+          description={t.tierDescription}
           onBack={() => navigate("/")}
-          actionLabel="Back to modes"
+          actionLabel={t.tierAction}
           onAction={() => navigate("/")}
         />
       )}
@@ -427,11 +460,19 @@ export default function App() {
       playableAnimeIds,
       config.selectedAnimeIds
     );
+    const clampedQuickFrameDurationMs = clampQuickFrameDurationMs(
+      config.quickFrameDurationMs,
+      QUICK_FRAME_DEFAULT_DURATION_MS
+    );
     setSelectedAnimeIds(sanitizedSelected);
     setSessionLength(config.length);
+    setQuickFrameMode(config.quickFrameMode);
+    setQuickFrameDurationMs(clampedQuickFrameDurationMs);
     saveSettings({
       sessionLength: config.length,
       selectedAnimeIds: sanitizedSelected,
+      quickFrameMode: config.quickFrameMode,
+      quickFrameDurationMs: clampedQuickFrameDurationMs,
     });
     clearLastSummary();
     setResumeSession(null);
@@ -483,6 +524,16 @@ export default function App() {
     setResults(null);
     setFrameView("menu");
     navigate("/");
+  }
+
+  function handleUserUpdated(updatedUser: AuthUser) {
+    setAuthSession((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        user: updatedUser,
+      };
+    });
   }
 
   function navigate(path: AppRoute, replace = false) {

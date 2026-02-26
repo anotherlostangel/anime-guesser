@@ -1,4 +1,5 @@
 import type { Anime, Dataset } from "./data";
+import { i18n } from "./i18n";
 
 export type TitleCollection = {
   id: string;
@@ -20,16 +21,18 @@ const COLLECTION_ORDER = [
   "other",
 ] as const;
 
-const COLLECTION_LABEL: Record<(typeof COLLECTION_ORDER)[number], string> = {
-  cyr_a_l: "Кириллица А-Л",
-  cyr_m_ya: "Кириллица М-Я",
-  lat_a_m: "Латиница A-M",
-  lat_n_z: "Латиница N-Z",
-  digit: "Цифры",
-  other: "Символы",
+type CollectionId = (typeof COLLECTION_ORDER)[number];
+
+const COLLECTION_LABEL: Record<CollectionId, string> = {
+  cyr_a_l: i18n.menu.collectionCyrAL,
+  cyr_m_ya: i18n.menu.collectionCyrMYa,
+  lat_a_m: i18n.menu.collectionLatAM,
+  lat_n_z: i18n.menu.collectionLatNZ,
+  digit: i18n.menu.collectionDigit,
+  other: i18n.menu.collectionOther,
 };
 
-function resolveCollectionId(title: string): (typeof COLLECTION_ORDER)[number] {
+function resolveCollectionId(title: string): CollectionId {
   const first = title.trim().charAt(0).toUpperCase();
   if (/[А-ЛЁ]/u.test(first)) return "cyr_a_l";
   if (/[М-Я]/u.test(first)) return "cyr_m_ya";

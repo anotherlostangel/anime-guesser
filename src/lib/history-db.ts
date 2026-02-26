@@ -2,7 +2,15 @@ import type { MultiplayerPlayer, MultiplayerRoom } from "./multiplayer";
 
 export type RoomHistoryPlayer = Pick<
   MultiplayerPlayer,
-  "userId" | "login" | "nickname" | "avatarId" | "score" | "answered" | "correct" | "totalAnswerMs"
+  | "userId"
+  | "login"
+  | "nickname"
+  | "avatarId"
+  | "score"
+  | "answered"
+  | "correct"
+  | "firstCorrect"
+  | "totalAnswerMs"
 >;
 
 export type RoomHistoryRecord = {
@@ -73,6 +81,7 @@ function toHistoryRecord(room: MultiplayerRoom): RoomHistoryRecord | null {
       score: player.score,
       answered: player.answered,
       correct: player.correct,
+      firstCorrect: player.firstCorrect ?? 0,
       totalAnswerMs: player.totalAnswerMs,
     })),
   };

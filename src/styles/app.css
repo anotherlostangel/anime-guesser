@@ -208,7 +208,8 @@ body {
 }
 
 .game__frame-loader,
-.game__frame-error {
+.game__frame-error,
+.game__frame-hidden {
   width: 100%;
   height: 100%;
   display: flex;
@@ -238,6 +239,12 @@ body {
 .game__frame-error p {
   margin: 0;
   color: var(--muted);
+}
+
+.game__frame-hidden {
+  color: #a3a3a3;
+  font-weight: 600;
+  letter-spacing: 0.02em;
 }
 
 .game__answers {
@@ -313,6 +320,83 @@ body {
 
 .game__spacer-right {
   width: 100%;
+  display: grid;
+  align-content: start;
+}
+
+.game__feedback {
+  margin: 0;
+  border: 2px solid var(--border);
+  border-radius: 16px;
+  padding: 10px 12px;
+  background: #171717;
+  font-weight: 600;
+}
+
+.game__feedback--timeout {
+  color: #ffd6d4;
+  border-color: rgba(248, 81, 73, 0.45);
+  background: rgba(248, 81, 73, 0.12);
+}
+
+.game-timer {
+  border: 2px solid var(--border);
+  border-radius: var(--radius);
+  background: #191919;
+  padding: 14px 12px;
+  display: grid;
+  gap: 8px;
+}
+
+.game-timer__label {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: var(--muted);
+}
+
+.game-timer__value {
+  font-size: clamp(32px, 4.4vw, 48px);
+  line-height: 1;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.game-timer__suffix {
+  margin-left: 6px;
+  font-size: 18px;
+  color: var(--muted);
+}
+
+.game-timer__state {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.game-timer__bar {
+  height: 8px;
+  border-radius: 999px;
+  background: #111111;
+  border: 2px solid #2b2b2b;
+  overflow: hidden;
+}
+
+.game-timer__bar-fill {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(90deg, #6ea8ff, #4f7cff);
+  transform-origin: left center;
+  transition: transform 0.2s linear, background 0.2s ease;
+}
+
+.game-timer--warning .game-timer__value {
+  color: #ff8f87;
+}
+
+.game-timer--warning .game-timer__bar-fill {
+  background: linear-gradient(90deg, #f85149, #ff8f87);
 }
 
 .card {
@@ -469,6 +553,12 @@ body {
 .home__mode-card--multi {
   background:
     linear-gradient(145deg, rgba(255, 180, 90, 0.1), rgba(255, 255, 255, 0)),
+    #191919;
+}
+
+.home__mode-card--tier {
+  background:
+    linear-gradient(145deg, rgba(162, 124, 255, 0.12), rgba(255, 255, 255, 0)),
     #191919;
 }
 
@@ -741,6 +831,13 @@ body {
   justify-self: start;
 }
 
+.account__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-self: end;
+}
+
 .account__main {
   display: flex;
   align-items: center;
@@ -770,6 +867,59 @@ body {
   color: var(--muted);
   font-size: 12px;
   line-height: 1.2;
+}
+
+.profile-menu {
+  position: relative;
+}
+
+.profile-menu__panel {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 40;
+  width: min(92vw, 420px);
+  border: 2px solid var(--border);
+  border-radius: 16px;
+  background: #151515;
+  box-shadow: 0 18px 38px rgba(0, 0, 0, 0.55);
+  padding: 12px;
+  display: grid;
+  gap: 10px;
+}
+
+.profile-menu__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.profile-menu__current {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+}
+
+.profile-menu__preview {
+  width: 64px;
+  height: 64px;
+  border-radius: 12px;
+  border: 2px solid #313131;
+  background: #111111;
+}
+
+.profile-menu__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.profile-menu__info {
+  border: 2px solid rgba(63, 185, 80, 0.35);
+  border-radius: 14px;
+  background: rgba(63, 185, 80, 0.12);
+  padding: 10px 12px;
 }
 
 .auth__tabs {
@@ -818,6 +968,51 @@ body {
 .auth__avatar--active {
   border-color: #4a4a4a;
   background: #1d1d1d;
+}
+
+.auth__avatar-upload {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.auth__upload-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.auth__avatar-input {
+  display: none;
+}
+
+.auth__custom-avatar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  border: 2px solid var(--border);
+  border-radius: 14px;
+  background: #151515;
+  padding: 8px 10px;
+}
+
+.auth__custom-avatar img {
+  width: 56px;
+  height: 56px;
+  border-radius: 10px;
+  border: 2px solid #333333;
+  object-fit: cover;
+}
+
+.auth__custom-avatar-meta {
+  display: grid;
+  gap: 8px;
+}
+
+.auth__custom-avatar-meta span {
+  font-size: 12px;
+  color: var(--muted);
 }
 
 .auth__suggest {
@@ -1088,6 +1283,17 @@ body {
   border: 2px solid #2f2f2f;
 }
 
+.multiplayer__invite-btn {
+  transform: translateZ(0);
+  transition: transform 120ms ease, box-shadow 160ms ease;
+  will-change: transform;
+}
+
+.multiplayer__invite-btn--pulse {
+  animation: invitePulse 260ms ease-out;
+  box-shadow: 0 0 0 0 rgba(95, 182, 132, 0.6);
+}
+
 .multiplayer-game {
   width: 100%;
 }
@@ -1162,6 +1368,16 @@ body {
 
 .multiplayer-game__account-btn {
   width: 100%;
+}
+
+.multiplayer-game__account .profile-menu > .btn {
+  width: 100%;
+}
+
+.multiplayer-game__account .profile-menu__panel {
+  left: 0;
+  right: auto;
+  width: min(92vw, 360px);
 }
 
 .multiplayer-game__account-main {
@@ -1245,7 +1461,7 @@ body {
 
 .multiplayer__leaderboard-row {
   display: grid;
-  grid-template-columns: auto auto 1fr auto;
+  grid-template-columns: auto auto 1fr auto auto;
   align-items: center;
   gap: 8px;
   border: 2px solid var(--border);
@@ -1259,6 +1475,25 @@ body {
   height: 28px;
   border-radius: 7px;
   border: 2px solid #2e2e2e;
+}
+
+.multiplayer__leaderboard-first-correct {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.multiplayer__metric {
+  border: 2px solid var(--border);
+  border-radius: 14px;
+  background: #151515;
+  padding: 10px 12px;
+  display: grid;
+  gap: 6px;
+}
+
+.multiplayer__metric strong {
+  font-size: 15px;
 }
 
 @keyframes fadeIn {
@@ -1366,6 +1601,17 @@ body {
     justify-content: center;
   }
 
+  .account__actions {
+    justify-content: center;
+    justify-self: stretch;
+  }
+
+  .profile-menu__panel {
+    right: auto;
+    left: 0;
+    width: min(96vw, 420px);
+  }
+
   .multiplayer__shell,
   .multiplayer__entry-actions,
   .multiplayer__room-grid {
@@ -1421,7 +1667,29 @@ body {
   }
 
   .game__spacer-right {
-    display: none;
+    display: grid;
+  }
+}
+
+@keyframes invitePulse {
+  0% {
+    transform: scale(1);
+  }
+  45% {
+    transform: scale(1.06);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .multiplayer__invite-btn {
+    transition: none;
+  }
+
+  .multiplayer__invite-btn--pulse {
+    animation: none;
   }
 }
 

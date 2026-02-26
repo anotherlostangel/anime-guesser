@@ -1,3 +1,5 @@
+﻿import { i18n } from "../lib/i18n";
+
 type RoutePlaceholderProps = {
   badge: string;
   title: string;
@@ -15,17 +17,20 @@ export default function RoutePlaceholder({
   actionLabel,
   onAction,
 }: RoutePlaceholderProps) {
+  const t = i18n.placeholder;
+  const common = i18n.common;
+
   return (
     <section className="panel placeholder">
       <div className="menu__badge">{badge}</div>
       <h1 className="title">{title}</h1>
       <p className="subtitle">{description}</p>
 
-      <div className="placeholder__tag">Coming soon</div>
+      <div className="placeholder__tag">{t.comingSoon}</div>
 
       <div className="placeholder__actions">
         <button type="button" className="btn btn--ghost" onClick={onBack}>
-          На главную
+          {common.home}
         </button>
         {actionLabel && onAction && (
           <button type="button" className="btn btn--primary" onClick={onAction}>
@@ -36,4 +41,3 @@ export default function RoutePlaceholder({
     </section>
   );
 }
-

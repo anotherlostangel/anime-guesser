@@ -1,4 +1,6 @@
-﻿export type Anime = {
+﻿import { i18n, interpolate, localizeApiError } from "./i18n";
+
+export type Anime = {
   id: string;
   key: string;
   slug: string;
@@ -19,19 +21,29 @@ export type Dataset = {
 let cached: Promise<Dataset> | null = null;
 
 async function fetchJson<T>(url: string): Promise<T> {
-  const res = await fetch(url, { cache: "force-cache" });
-  if (!res.ok) {
-    throw new Error(`Не удалось загрузить ${url}`);
+  let res: Response;
+  try {
+    res = await fetch(url, { cache: "force-cache" });
+  } catch (error) {
+    throw new Error(
+      localizeApiError(error instanceof Error ? error.message : String(error))
+    );
   }
-  return (await res.json()) as T;
+
+  if (!res.ok) {
+    throw new Error(interpolate(i18n.errors.resourceLoadFailed, { url }));
+  }
+
+  try {
+    return (await res.json()) as T;
+  } catch {
+    throw new Error(interpolate(i18n.errors.resourceLoadFailed, { url }));
+  }
 }
 
 export function loadDataset(): Promise<Dataset> {
   if (!cached) {
-    cached = Promise.all([
-      fetchJson<Anime[]>("/data/anime.json"),
-      fetchJson<Question[]>("/data/questions.json"),
-    ]).then(([anime, questions]) => ({ anime, questions }));
+    cached = fetchJson<Dataset>("/api/dataset");
   }
   return cached;
 }

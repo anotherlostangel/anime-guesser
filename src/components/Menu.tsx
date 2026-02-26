@@ -1,13 +1,26 @@
-﻿import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { Anime } from "../lib/data";
-import { buildTitleCollections } from "../lib/title-pools";
+import { i18n, interpolate } from "../lib/i18n";
+import {
+  QUICK_FRAME_DEFAULT_DURATION_MS,
+  QUICK_FRAME_MAX_DURATION_MS,
+  QUICK_FRAME_MIN_DURATION_MS,
+  clampQuickFrameDurationMs,
+} from "../lib/quick-frame-mode";
 
 type MenuProps = {
   defaultLength: number | null;
   defaultSelectedAnimeIds: string[];
+  defaultQuickFrameMode: boolean;
+  defaultQuickFrameDurationMs: number;
   titles: Anime[];
   onBack: () => void;
-  onStart: (config: { length: number | null; selectedAnimeIds: string[] }) => void;
+  onStart: (config: {
+    length: number | null;
+    selectedAnimeIds: string[];
+    quickFrameMode: boolean;
+    quickFrameDurationMs: number;
+  }) => void;
 };
 
 const PRESETS = [50, 100];
@@ -15,19 +28,32 @@ const PRESETS = [50, 100];
 export default function Menu({
   defaultLength,
   defaultSelectedAnimeIds,
+  defaultQuickFrameMode,
+  defaultQuickFrameDurationMs,
   titles,
   onBack,
   onStart,
 }: MenuProps) {
+  const t = i18n.menu;
+  const common = i18n.common;
+
   const [customInput, setCustomInput] = useState<string>(
     defaultLength && !PRESETS.includes(defaultLength)
       ? String(defaultLength)
       : ""
   );
   const [selected, setSelected] = useState<number | null>(defaultLength);
-  const [searchQuery, setSearchQuery] = useState("");
   const [selectedAnimeIds, setSelectedAnimeIds] = useState<string[]>(
     defaultSelectedAnimeIds
+  );
+  const [quickFrameMode, setQuickFrameMode] = useState<boolean>(
+    defaultQuickFrameMode
+  );
+  const [quickFrameDurationMs, setQuickFrameDurationMs] = useState<number>(
+    clampQuickFrameDurationMs(
+      defaultQuickFrameDurationMs,
+      QUICK_FRAME_DEFAULT_DURATION_MS
+    )
   );
 
   const hasUnlimited = selected === null;
@@ -40,19 +66,11 @@ export default function Menu({
         ),
     [titles]
   );
-  const collections = useMemo(() => buildTitleCollections(sortedTitles), [sortedTitles]);
   const selectedAnimeSet = useMemo(() => new Set(selectedAnimeIds), [selectedAnimeIds]);
   const parsedCustom = useMemo(() => {
     const num = Number.parseInt(customInput, 10);
     return Number.isFinite(num) && num > 0 ? num : null;
   }, [customInput]);
-  const normalizedSearch = searchQuery.trim().toLowerCase();
-  const filteredTitles = useMemo(() => {
-    if (!normalizedSearch) return sortedTitles;
-    return sortedTitles.filter((item) =>
-      item.titleRu.toLowerCase().includes(normalizedSearch)
-    );
-  }, [sortedTitles, normalizedSearch]);
 
   const canStart =
     (selected === null || (selected !== null && selected > 0)) &&
@@ -72,6 +90,19 @@ export default function Menu({
     );
     setSelectedAnimeIds(defaults.length > 0 ? defaults : titles.map((item) => item.id));
   }, [defaultSelectedAnimeIds, titles]);
+
+  useEffect(() => {
+    setQuickFrameMode(defaultQuickFrameMode);
+  }, [defaultQuickFrameMode]);
+
+  useEffect(() => {
+    setQuickFrameDurationMs(
+      clampQuickFrameDurationMs(
+        defaultQuickFrameDurationMs,
+        QUICK_FRAME_DEFAULT_DURATION_MS
+      )
+    );
+  }, [defaultQuickFrameDurationMs]);
 
   function handlePreset(value: number) {
     setSelected(value);
@@ -112,33 +143,14 @@ export default function Menu({
     setSelectedAnimeIds([]);
   }
 
-  function toggleCollection(ids: string[]) {
-    if (ids.length === 0) return;
-    setSelectedAnimeIds((prev) => {
-      const next = new Set(prev);
-      const allSelected = ids.every((id) => next.has(id));
-      for (const id of ids) {
-        if (allSelected) {
-          next.delete(id);
-        } else {
-          next.add(id);
-        }
-      }
-      return Array.from(next);
-    });
-  }
-
   return (
     <section className="panel menu">
-      <div className="menu__badge">Режим: кадр</div>
-      <h1 className="title">Настройки игры</h1>
-      <p className="subtitle">
-        Выберите длину сессии и произведения, из которых будет собран пул
-        вопросов и вариантов ответа.
-      </p>
+      <div className="menu__badge">{t.badge}</div>
+      <h1 className="title">{t.title}</h1>
+      <p className="subtitle">{t.subtitle}</p>
 
       <div className="menu__section">
-        <div className="menu__label">Сколько карточек в игре</div>
+        <div className="menu__label">{t.cardsCountLabel}</div>
         <div className="menu__presets">
           <div className="menu__input-wrap">
             <input
@@ -148,7 +160,7 @@ export default function Menu({
               placeholder="30"
               value={customInput}
               onChange={(event) => handleCustomChange(event.target.value)}
-              aria-label="Свое значение количества карточек"
+              aria-label={t.customCountAria}
             />
           </div>
           {PRESETS.map((value) => (
@@ -168,62 +180,34 @@ export default function Menu({
             className={hasUnlimited ? "chip chip--active" : "chip"}
             onClick={handleUnlimited}
           >
-            Без лимита
+            {t.unlimited}
           </button>
         </div>
         {customInput.length > 0 && !parsedCustom && (
-          <div className="menu__hint">Введите число больше нуля.</div>
+          <div className="menu__hint">{t.customValueInvalid}</div>
         )}
       </div>
 
       <div className="menu__section">
-        <div className="menu__label">Набор произведений</div>
+        <div className="menu__label">{t.titlePoolLabel}</div>
         <div className="menu__presets">
           <button type="button" className="chip" onClick={selectAllTitles}>
-            Выбрать все
+            {t.selectAll}
           </button>
           <button type="button" className="chip" onClick={clearAllTitles}>
-            Снять все
+            {t.clearAll}
           </button>
-          {collections.map((collection) => {
-            const selectedCount = collection.animeIds.filter((id) =>
-              selectedAnimeSet.has(id)
-            ).length;
-            const isFull = selectedCount === collection.animeIds.length;
-            const isPartial = selectedCount > 0 && !isFull;
-            const className = isFull
-              ? "chip chip--active"
-              : isPartial
-                ? "chip chip--partial"
-                : "chip";
-            return (
-              <button
-                key={collection.id}
-                type="button"
-                className={className}
-                onClick={() => toggleCollection(collection.animeIds)}
-              >
-                {collection.label} ({collection.animeIds.length})
-              </button>
-            );
+        </div>
+
+        <div className="menu__hint">
+          {interpolate(t.selectedCount, {
+            selected: selectedAnimeIds.length,
+            total: sortedTitles.length,
           })}
         </div>
 
-        <div className="menu__title-controls">
-          <input
-            className="menu__input menu__input--search"
-            placeholder="Поиск по названию"
-            value={searchQuery}
-            onChange={(event) => setSearchQuery(event.target.value)}
-            aria-label="Поиск произведений"
-          />
-          <div className="menu__hint">
-            Выбрано: {selectedAnimeIds.length} из {sortedTitles.length}
-          </div>
-        </div>
-
-        <div className="menu__titles" role="listbox" aria-label="Список произведений">
-          {filteredTitles.map((item) => (
+        <div className="menu__titles" role="listbox" aria-label={t.titlesListAria}>
+          {sortedTitles.map((item) => (
             <label key={item.id} className="menu__title-item">
               <input
                 type="checkbox"
@@ -233,23 +217,80 @@ export default function Menu({
               <span>{item.titleRu}</span>
             </label>
           ))}
-          {filteredTitles.length === 0 && (
-            <div className="menu__hint">По этому запросу ничего не найдено.</div>
+          {sortedTitles.length === 0 && (
+            <div className="menu__hint">{t.nothingFound}</div>
           )}
+        </div>
+      </div>
+
+      <div className="menu__section">
+        <div className="menu__label">{t.quickFrameModeLabel}</div>
+        <label className="menu__title-item">
+          <input
+            type="checkbox"
+            checked={quickFrameMode}
+            onChange={(event) => setQuickFrameMode(event.target.checked)}
+          />
+          <span>{t.quickFrameModeToggle}</span>
+        </label>
+        <div className="menu__presets">
+          <div className="menu__input-wrap">
+            <input
+              type="number"
+              min={QUICK_FRAME_MIN_DURATION_MS}
+              max={QUICK_FRAME_MAX_DURATION_MS}
+              step={10}
+              className="menu__input menu__input--inline"
+              value={quickFrameDurationMs}
+              onChange={(event) =>
+                setQuickFrameDurationMs(
+                  clampQuickFrameDurationMs(
+                    event.target.value,
+                    quickFrameDurationMs
+                  )
+                )
+              }
+              disabled={!quickFrameMode}
+              aria-label={t.quickFrameDurationLabel}
+            />
+          </div>
+          {[250, 350, 500].map((preset) => (
+            <button
+              key={`single-quick-frame-${preset}`}
+              type="button"
+              className="chip"
+              onClick={() => setQuickFrameDurationMs(preset)}
+              disabled={!quickFrameMode}
+            >
+              {`${preset}${t.quickFrameDurationSuffix}`}
+            </button>
+          ))}
+        </div>
+        <div className="menu__hint">
+          {interpolate(t.quickFrameModeHint, {
+            ms: quickFrameDurationMs,
+          })}
         </div>
       </div>
 
       <div className="menu__actions">
         <button type="button" className="btn btn--ghost" onClick={onBack}>
-          На главную
+          {common.home}
         </button>
         <button
           type="button"
           className="btn btn--primary"
-          onClick={() => onStart({ length: selected, selectedAnimeIds })}
+          onClick={() =>
+            onStart({
+              length: selected,
+              selectedAnimeIds,
+              quickFrameMode,
+              quickFrameDurationMs,
+            })
+          }
           disabled={!canStart}
         >
-          Начать
+          {t.startButton}
         </button>
       </div>
     </section>

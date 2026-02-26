@@ -1,4 +1,5 @@
-﻿import type { SessionAnswerRecord, SessionEndReason } from "../lib/session-stats";
+﻿import { i18n, interpolate } from "../lib/i18n";
+import type { SessionAnswerRecord, SessionEndReason } from "../lib/session-stats";
 
 type ResultsProps = {
   score: number;
@@ -29,53 +30,60 @@ export default function Results({
   onMenu,
   onReplay,
 }: ResultsProps) {
+  const t = i18n.results;
+  const common = i18n.common;
+
   const avgLabel =
-    answered > 0 ? `${(averageAnswerMs / 1000).toFixed(2)} сек` : "—";
+    answered > 0
+      ? interpolate(t.avgSeconds, {
+          seconds: (averageAnswerMs / 1000).toFixed(2),
+        })
+      : t.emptyValue;
 
   return (
     <section className="panel results">
       <div className="results__badge">
-        {endedBy === "completed" ? "Сессия завершена" : "Сессия остановлена"}
+        {endedBy === "completed" ? t.completedBadge : t.exitBadge}
       </div>
-      <h1 className="title">Итоги</h1>
+      <h1 className="title">{t.title}</h1>
       <div className="results__grid">
         <div className="results__item">
-          <div className="results__label">Вопросов</div>
+          <div className="results__label">{t.questions}</div>
           <div className="results__value">{answered}</div>
         </div>
         <div className="results__item">
-          <div className="results__label">Счет</div>
+          <div className="results__label">{t.score}</div>
           <div className="results__value">{score}</div>
         </div>
         <div className="results__item">
-          <div className="results__label">Текущая серия</div>
+          <div className="results__label">{t.currentStreak}</div>
           <div className="results__value">{streak}</div>
         </div>
         <div className="results__item">
-          <div className="results__label">Макс. серия</div>
+          <div className="results__label">{t.maxStreak}</div>
           <div className="results__value">{maxStreak}</div>
         </div>
         <div className="results__item">
-          <div className="results__label">Верных ответов</div>
+          <div className="results__label">{t.correctAnswers}</div>
           <div className="results__value">{correct}</div>
         </div>
         <div className="results__item">
-          <div className="results__label">Ошибок</div>
+          <div className="results__label">{t.wrongAnswers}</div>
           <div className="results__value">{wrong}</div>
         </div>
         <div className="results__item">
-          <div className="results__label">Среднее время</div>
+          <div className="results__label">{t.averageTime}</div>
           <div className="results__value">{avgLabel}</div>
         </div>
         <div className="results__item results__item--wide">
-          <div className="results__label">Точность</div>
+          <div className="results__label">{t.accuracy}</div>
           <div className="results__value">{accuracy}%</div>
         </div>
       </div>
 
       {recentAnswers.length > 0 && (
         <div className="results__recent">
-          <div className="results__recent-title">Последние ответы</div>
+          <div className="results__recent-title">{t.recentAnswers}</div>
           <ul className="results__recent-list">
             {recentAnswers
               .slice()
@@ -89,7 +97,7 @@ export default function Results({
                         : "results__recent-status results__recent-status--bad"
                     }
                   >
-                    {answer.isCorrect ? "Верно" : "Ошибка"}
+                    {answer.isCorrect ? t.answerCorrect : t.answerWrong}
                   </span>
                   <span className="results__recent-correct">{answer.correctTitle}</span>
                 </li>
@@ -100,10 +108,10 @@ export default function Results({
 
       <div className="results__actions">
         <button type="button" className="btn" onClick={onMenu}>
-          На главную
+          {common.home}
         </button>
         <button type="button" className="btn btn--primary" onClick={onReplay}>
-          Играть снова
+          {t.replayButton}
         </button>
       </div>
     </section>
