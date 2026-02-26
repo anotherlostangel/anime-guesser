@@ -10,7 +10,7 @@ const options = [
   { id: "d", key: "d", slug: "d", titleRu: "Anime D" },
 ];
 
-test("option buttons do not mark unselected answers as correct", () => {
+test("option buttons reveal correct answer after wrong selection", () => {
   const html = renderToStaticMarkup(
     <OptionButtons
       options={options}
@@ -18,11 +18,28 @@ test("option buttons do not mark unselected answers as correct", () => {
       disabled
       selectedId="b"
       selectedIsCorrect={false}
+      revealCorrectId="a"
       showResult
     />
   );
 
   assert.match(html, /option--wrong/);
+  assert.match(html, /option--correct/);
+});
+
+test("option buttons do not reveal correct answer before result phase", () => {
+  const html = renderToStaticMarkup(
+    <OptionButtons
+      options={options}
+      onSelect={() => {}}
+      disabled={false}
+      selectedId={null}
+      selectedIsCorrect={null}
+      revealCorrectId="a"
+      showResult={false}
+    />
+  );
+
   assert.doesNotMatch(html, /option--correct/);
 });
 

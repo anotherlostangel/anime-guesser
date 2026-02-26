@@ -4,6 +4,7 @@ export type MultiplayerRuntimeRound = {
   questionIndex: number;
   questionId: string;
   questionImage: string;
+  correctAnimeId: string;
   optionAnimeIds: string[];
 };
 
@@ -11,6 +12,7 @@ export type MultiplayerSnapshotRound = {
   questionIndex: number;
   questionId: string;
   questionImage: string;
+  correctAnimeId?: string;
   optionAnimeIds: string[];
 };
 
@@ -31,6 +33,7 @@ export type MultiplayerSnapshotAnswer = {
 export function sanitizeMultiplayerRoundsForClient(input: {
   rounds: MultiplayerRuntimeRound[];
   currentRound: number;
+  phase: MultiplayerSnapshotPhase;
 }): MultiplayerSnapshotRound[] {
   return input.rounds.map((round, index) => {
     if (index !== input.currentRound) {
@@ -46,6 +49,9 @@ export function sanitizeMultiplayerRoundsForClient(input: {
       questionIndex: round.questionIndex,
       questionId: round.questionId,
       questionImage: round.questionImage,
+      ...(input.phase !== "answering"
+        ? { correctAnimeId: round.correctAnimeId }
+        : {}),
       optionAnimeIds: round.optionAnimeIds.slice(),
     };
   });

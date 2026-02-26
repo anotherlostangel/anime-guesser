@@ -28,6 +28,7 @@ export type MultiplayerRoundPlan = {
   questionIndex: number;
   questionId: string;
   questionImage: string;
+  correctAnimeId?: string;
   optionAnimeIds: string[];
 };
 

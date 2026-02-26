@@ -7,6 +7,7 @@ type OptionButtonsProps = {
   disabled: boolean;
   selectedId: string | null;
   selectedIsCorrect: boolean | null;
+  revealCorrectId?: string | null;
   showResult: boolean;
 };
 
@@ -16,6 +17,7 @@ export default function OptionButtons({
   disabled,
   selectedId,
   selectedIsCorrect,
+  revealCorrectId = null,
   showResult,
 }: OptionButtonsProps) {
   const t = i18n.game;
@@ -24,12 +26,17 @@ export default function OptionButtons({
     <div className="options">
       {options.map((option, index) => {
         const isSelected = selectedId === option.id;
+        const isRevealedCorrect = revealCorrectId === option.id;
         const state =
-          showResult && isSelected
-            ? selectedIsCorrect
-              ? "correct"
-              : "wrong"
-            : "idle";
+          !showResult
+            ? "idle"
+            : isSelected
+              ? selectedIsCorrect
+                ? "correct"
+                : "wrong"
+              : isRevealedCorrect
+                ? "correct"
+                : "idle";
 
         return (
           <button

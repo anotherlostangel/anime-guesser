@@ -151,6 +151,10 @@ export default function Game({
     showResult && selectedId !== null && question
       ? isCorrectAnswerId(selectedId, question.correctAnimeId)
       : null;
+  const revealCorrectId =
+    showResult && selectedIsCorrect === false && question
+      ? question.correctAnimeId
+      : null;
 
   const finalizeAnswer = useCallback(
     (animeId: string) => {
@@ -560,6 +564,7 @@ export default function Game({
                 disabled={showResult}
                 selectedId={selectedId}
                 selectedIsCorrect={selectedIsCorrect}
+                revealCorrectId={revealCorrectId}
                 showResult={showResult}
               />
             )}

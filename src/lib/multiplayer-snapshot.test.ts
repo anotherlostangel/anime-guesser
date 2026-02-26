@@ -8,17 +8,20 @@ import {
 test("sanitizeMultiplayerRoundsForClient exposes only current round payload", () => {
   const rounds = sanitizeMultiplayerRoundsForClient({
     currentRound: 1,
+    phase: "answering",
     rounds: [
       {
         questionIndex: 10,
         questionId: "q-a",
         questionImage: "/api/frame/a",
+        correctAnimeId: "a1",
         optionAnimeIds: ["a1", "a2", "a3", "a4"],
       },
       {
         questionIndex: 20,
         questionId: "q-b",
         questionImage: "/api/frame/b",
+        correctAnimeId: "b1",
         optionAnimeIds: ["b1", "b2", "b3", "b4"],
       },
     ],
@@ -36,6 +39,25 @@ test("sanitizeMultiplayerRoundsForClient exposes only current round payload", ()
     questionImage: "/api/frame/b",
     optionAnimeIds: ["b1", "b2", "b3", "b4"],
   });
+  assert.equal("correctAnimeId" in (rounds[1] ?? {}), false);
+});
+
+test("sanitizeMultiplayerRoundsForClient reveals correct answer only after answering phase", () => {
+  const rounds = sanitizeMultiplayerRoundsForClient({
+    currentRound: 0,
+    phase: "reveal",
+    rounds: [
+      {
+        questionIndex: 10,
+        questionId: "q-a",
+        questionImage: "/api/frame/a",
+        correctAnimeId: "a1",
+        optionAnimeIds: ["a1", "a2", "a3", "a4"],
+      },
+    ],
+  });
+
+  assert.equal(rounds[0]?.correctAnimeId, "a1");
 });
 
 test("sanitizeMultiplayerAnswersForClient keeps correctness only for viewer", () => {

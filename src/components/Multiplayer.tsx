@@ -1345,6 +1345,8 @@ function GameView({
       ? room.settings.answerTimerSec
       : calcRoundSecondsLeft(game.answerDeadlineAt, nowMs);
   const myRevealAnswer = game.revealResponses[userId] ?? null;
+  const revealedCorrectId =
+    game.phase === "answering" ? null : currentRound.correctAnimeId ?? null;
   const quickFrameVisible =
     !game.quickFrameMode ||
     (game.frameShowAt !== null &&
@@ -1460,7 +1462,9 @@ function GameView({
 
                 let stateClass = "";
                 if (game.phase === "reveal" || game.phase === "finished") {
-                  if (isSelected && myRevealAnswer?.isCorrect === true) {
+                  if (revealedCorrectId !== null && optionAnimeId === revealedCorrectId) {
+                    stateClass = "option option--correct";
+                  } else if (isSelected && myRevealAnswer?.isCorrect === true) {
                     stateClass = "option option--correct";
                   } else if (isSelected && myRevealAnswer?.isCorrect === false) {
                     stateClass = "option option--wrong";

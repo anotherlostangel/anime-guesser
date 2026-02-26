@@ -715,6 +715,7 @@ function roomSnapshot(
           rounds: sanitizeMultiplayerRoundsForClient({
             rounds: runtime.rounds,
             currentRound: runtime.currentRound,
+            phase: runtime.phase,
           }),
           currentRound: runtime.currentRound,
           phase: runtime.phase,
