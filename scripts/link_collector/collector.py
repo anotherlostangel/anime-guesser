@@ -239,6 +239,16 @@ def find_userscript_file(path: Path) -> Optional[Path]:
     if path.is_file():
         return path
     if path.is_dir():
+        preferred_names = (
+            "ShikiPlayer.user.js",
+            "shikiplayer.user.js",
+            "shikiPlayerTamper",
+            "shikiplayertamper",
+        )
+        for name in preferred_names:
+            candidate = path / name
+            if candidate.is_file():
+                return candidate
         for pattern in ("*.user.js", "*.js"):
             for candidate in sorted(path.glob(pattern)):
                 if candidate.is_file():
@@ -1042,13 +1052,23 @@ def save_title_map(path: Path, mapping: dict) -> None:
     path.write_text(json.dumps(mapping, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def resolve_input_path(path_str: str, base_dir: Path) -> Path:
+def resolve_input_path(path_str: str, base_dir: Path, repo_root: Optional[Path] = None) -> Path:
     path = Path(path_str)
     if path.is_absolute():
         return path
+    cwd_candidate = Path.cwd() / path
+    if cwd_candidate.exists():
+        return cwd_candidate
     if path.exists():
         return path
-    return base_dir / path
+    base_candidate = base_dir / path
+    if base_candidate.exists():
+        return base_candidate
+    if repo_root:
+        repo_candidate = repo_root / path
+        if repo_candidate.exists():
+            return repo_candidate
+    return base_candidate
 
 
 def resolve_output_path(path_str: str, base_dir: Path, repo_root: Optional[Path] = None) -> Path:
@@ -2962,8 +2982,8 @@ def main():
     )
     parser.add_argument(
         "--tamper-script",
-        default="shikiPlayerTamper",
-        help="Path to shikiPlayerTamper file or folder (userscript for Kodik)",
+        default="shiki",
+        help="Path to userscript file or folder (default: ./shiki)",
     )
     parser.add_argument(
         "--kodik-timeout",
@@ -3028,7 +3048,7 @@ def main():
 
     base_dir = Path(__file__).resolve().parent
     repo_root = find_repo_root(base_dir)
-    links_path = resolve_input_path(args.links_file, base_dir)
+    links_path = resolve_input_path(args.links_file, base_dir, repo_root)
     output_path = resolve_output_path(args.output_file, base_dir, repo_root)
     title_map_path = resolve_output_path(args.title_map, base_dir, repo_root)
     title_map = load_title_map(title_map_path)
@@ -3079,7 +3099,7 @@ def main():
 
     tamper_text = None
     if args.tamper_script:
-        tamper_path = resolve_input_path(args.tamper_script, base_dir)
+        tamper_path = resolve_input_path(args.tamper_script, base_dir, repo_root)
         tamper_text = load_userscript(tamper_path)
     args.tamper_text = tamper_text
     kodik_token, kodik_uid = extract_kodik_credentials(tamper_text)
