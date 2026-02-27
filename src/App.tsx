@@ -8,6 +8,7 @@ import ProfileMenu from "./components/ProfileMenu";
 import Results from "./components/Results";
 import RoutePlaceholder from "./components/RoutePlaceholder";
 import AvatarImage from "./components/AvatarImage";
+import TierList from "./components/TierList";
 import { logoutSession, restoreAuthSession, type AuthSession, type AuthUser } from "./lib/auth";
 import { loadDataset, type Dataset } from "./lib/data";
 import {
@@ -443,14 +444,7 @@ export default function App() {
       )}
 
       {routePath === "/tier-list" && (
-        <RoutePlaceholder
-          badge={t.tierBadge}
-          title={t.tierTitle}
-          description={t.tierDescription}
-          onBack={() => navigate("/")}
-          actionLabel={t.tierAction}
-          onAction={() => navigate("/")}
-        />
+        <TierList />
       )}
     </div>
   );

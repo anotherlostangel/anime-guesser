@@ -30,6 +30,16 @@ import {
 import { prisma } from "./db";
 import { loadDataset, type Dataset } from "./dataset";
 import {
+  resolveAnimethemesCover,
+  resolveAnimethemesSearch,
+} from "./animethemes-proxy";
+import {
+  resolveThemesMoeAnimeSearch,
+  resolveThemesMoeMalByUsername,
+  resolveThemesMoeThemeMirrors,
+  resolveThemesMoeThemesByMalId,
+} from "./themesmoe-proxy";
+import {
   AVATAR_IDS,
   CUSTOM_AVATAR_MAX_BYTES,
   isAvatarId,
@@ -2066,6 +2076,123 @@ async function bootstrap(): Promise<void> {
     anime: dataset.anime,
     questions: publicDatasetQuestions,
   }));
+
+  app.get(
+    "/api/animethemes",
+    async (
+      request: FastifyRequest<{
+        Querystring: {
+          search?: string;
+          q?: string;
+          debug?: string;
+        };
+      }>,
+      reply: FastifyReply
+    ) => {
+      const searchRaw = request.query.search ?? request.query.q ?? "";
+      const search = typeof searchRaw === "string" ? searchRaw.trim() : "";
+      const debug = request.query.debug === "1";
+      const result = await resolveAnimethemesSearch(search, debug);
+      reply.status(result.status).send(result.body);
+    }
+  );
+
+  app.get(
+    "/api/animethemes/cover",
+    async (
+      request: FastifyRequest<{
+        Querystring: {
+          slug?: string;
+          title?: string;
+        };
+      }>,
+      reply: FastifyReply
+    ) => {
+      const slugRaw = request.query.slug ?? "";
+      const titleRaw = request.query.title ?? "";
+      const slug = typeof slugRaw === "string" ? slugRaw.trim() : "";
+      const title = typeof titleRaw === "string" ? titleRaw.trim() : "";
+
+      const result = await resolveAnimethemesCover(slug, title);
+      if (Buffer.isBuffer(result.body)) {
+        reply.header("cache-control", "public, max-age=86400");
+        reply.type(result.contentType);
+        return reply.status(result.status).send(result.body);
+      }
+      return reply.status(result.status).send(result.body);
+    }
+  );
+
+  app.get(
+    "/api/themes-moe/anime/search/:query",
+    async (
+      request: FastifyRequest<{
+        Params: {
+          query?: string;
+        };
+      }>,
+      reply: FastifyReply
+    ) => {
+      const raw = request.params.query ?? "";
+      const query = typeof raw === "string" ? raw.trim() : "";
+      const result = await resolveThemesMoeAnimeSearch(query);
+      reply.status(result.status).send(result.body);
+    }
+  );
+
+  app.get(
+    "/api/themes-moe/themes/:malId",
+    async (
+      request: FastifyRequest<{
+        Params: {
+          malId?: string;
+        };
+      }>,
+      reply: FastifyReply
+    ) => {
+      const malIdRaw = request.params.malId ?? "";
+      const malId = Number(malIdRaw);
+      const result = await resolveThemesMoeThemesByMalId(malId);
+      reply.status(result.status).send(result.body);
+    }
+  );
+
+  app.get(
+    "/api/themes-moe/themes/:malId/:themeType/mirrors",
+    async (
+      request: FastifyRequest<{
+        Params: {
+          malId?: string;
+          themeType?: string;
+        };
+      }>,
+      reply: FastifyReply
+    ) => {
+      const malIdRaw = request.params.malId ?? "";
+      const themeTypeRaw = request.params.themeType ?? "";
+      const malId = Number(malIdRaw);
+      const themeType = typeof themeTypeRaw === "string" ? themeTypeRaw.trim() : "";
+      const result = await resolveThemesMoeThemeMirrors(malId, themeType);
+      reply.status(result.status).send(result.body);
+    }
+  );
+
+  app.get(
+    "/api/themes-moe/mal/:username",
+    async (
+      request: FastifyRequest<{
+        Params: {
+          username?: string;
+        };
+      }>,
+      reply: FastifyReply
+    ) => {
+      const raw = request.params.username ?? "";
+      const username = typeof raw === "string" ? raw.trim() : "";
+      const result = await resolveThemesMoeMalByUsername(username);
+      reply.status(result.status).send(result.body);
+    }
+  );
 
   app.get("/api/frame/:questionId", async (request: FastifyRequest, reply: FastifyReply) => {
     const params = request.params as { questionId?: string };
