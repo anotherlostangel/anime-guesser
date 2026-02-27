@@ -1833,6 +1833,76 @@ body {
   font-weight: 600;
 }
 
+.tierlist-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  background: rgba(0, 0, 0, 0.66);
+}
+
+.tierlist-modal {
+  width: min(560px, 100%);
+  border-radius: 20px;
+  padding: 20px;
+  display: grid;
+  gap: 12px;
+}
+
+.tierlist-modal__head {
+  display: grid;
+  gap: 4px;
+}
+
+.tierlist-modal__title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--tier-ink);
+}
+
+.tierlist-modal__hint {
+  margin: 0;
+  color: var(--tier-muted);
+  font-size: 14px;
+}
+
+.tierlist-modal__input {
+  min-height: 136px;
+  border: 2px solid #343434;
+  border-radius: 12px;
+  background: #141414;
+  color: var(--tier-ink);
+  padding: 10px 12px;
+  outline: none;
+  resize: vertical;
+  line-height: 1.35;
+}
+
+.tierlist-modal__input:focus {
+  border-color: #505050;
+}
+
+.tierlist-modal__input::placeholder {
+  color: #767676;
+}
+
+.tierlist-modal__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.tierlist-modal__error {
+  margin: 0;
+  color: #ffb3ad;
+  font-size: 13px;
+  font-weight: 600;
+}
+
 .tierlist-btn {
   width: 100%;
 }

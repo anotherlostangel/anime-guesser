@@ -21,11 +21,16 @@ import {
 } from "@dnd-kit/sortable";
 import type { Candidate, TierState } from "../types";
 import { saveAutosave } from "../lib/autosave";
+import { convertThemesMoeMalIds } from "../lib/convertAnimethemesCsv";
 import { createDefaultTiers, getUniqueTierColor } from "../lib/defaultTiers";
+import { extractMalAnimeId } from "../lib/extractMalAnimeId";
 import { exportToJson } from "../lib/exportToJson";
 import { exportToPng } from "../lib/exportToPng";
 import { createId } from "../lib/id";
 import { copy } from "../lib/i18n";
+import type { ThemesMoeCardFilters } from "../lib/parseTxtLinks";
+import { extractYoutubeVideoId } from "../lib/extractYoutubeVideoId";
+import { makeThumbnailUrl } from "../lib/makeThumbnailUrl";
 import { SizeToggle } from "./SizeToggle";
 import { ThumbnailCard } from "./ThumbnailCard";
 import { TierOverlay } from "./TierOverlay";
@@ -34,6 +39,7 @@ import { UnrankedSection } from "./UnrankedSection";
 
 type TierListScreenProps = {
   candidates: Candidate[];
+  themesMoeCardFilters: ThemesMoeCardFilters;
   onReset: () => void;
   initialState?: TierState | null;
   sessionId?: string | null;
@@ -41,6 +47,7 @@ type TierListScreenProps = {
 
 const UNRANKED_CONTAINER = "container-unranked";
 const UNRANKED_VISIBLE_STEP = 180;
+const THEMES_MOE_PROXY_BASE = "/api/themes-moe";
 
 function getTierContainerId(tierId: string) {
   return `container-${tierId}`;
@@ -48,6 +55,7 @@ function getTierContainerId(tierId: string) {
 
 export function TierListScreen({
   candidates,
+  themesMoeCardFilters,
   onReset,
   initialState,
   sessionId,
@@ -86,6 +94,10 @@ export function TierListScreen({
   const [exportError, setExportError] = useState<string | null>(null);
   const [activeItemId, setActiveItemId] = useState<string | null>(null);
   const [activeTierId, setActiveTierId] = useState<string | null>(null);
+  const [addCardInput, setAddCardInput] = useState("");
+  const [isAddCardDialogOpen, setIsAddCardDialogOpen] = useState(false);
+  const [addCardError, setAddCardError] = useState<string | null>(null);
+  const [isAddingCard, setIsAddingCard] = useState(false);
   const [visibleUnrankedCount, setVisibleUnrankedCount] = useState<number>(
     UNRANKED_VISIBLE_STEP
   );
@@ -437,6 +449,180 @@ export function TierListScreen({
     }));
   }, [activeItemId]);
 
+  const addCandidatesToUnranked = useCallback((items: Candidate[]) => {
+    if (items.length === 0) {
+      return;
+    }
+    setCandidateList((prev) => [...prev, ...items]);
+    setTierState((prev) => ({
+      ...prev,
+      unrankedIds: [...prev.unrankedIds, ...items.map((candidate) => candidate.id)],
+    }));
+    setVisibleUnrankedCount((prev) => prev + items.length);
+  }, []);
+
+  const closeAddCardDialog = useCallback(() => {
+    if (isAddingCard) {
+      return;
+    }
+    setIsAddCardDialogOpen(false);
+    setAddCardError(null);
+    setAddCardInput("");
+  }, [isAddingCard]);
+
+  const openAddCardDialog = useCallback(() => {
+    setAddCardError(null);
+    setIsAddCardDialogOpen(true);
+  }, []);
+
+  const handleAddCard = useCallback(async () => {
+    const lines = addCardInput
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    if (lines.length === 0) {
+      setAddCardError(copy.addCardInvalid);
+      return;
+    }
+
+    setIsAddingCard(true);
+    setAddCardError(null);
+
+    const existingSourceUrls = new Set(candidateList.map((candidate) => candidate.sourceUrl));
+    const existingVideoIds = new Set(
+      candidateList
+        .map((candidate) => candidate.videoId)
+        .filter((value): value is string => Boolean(value))
+    );
+    const existingMalIds = new Set(
+      candidateList
+        .map((candidate) => extractMalAnimeId(candidate.sourceUrl))
+        .filter((value): value is number => value !== null)
+    );
+    const queuedMalIds = new Set<number>();
+    const allowedThemeTypes =
+      themesMoeCardFilters.allowedThemeTypes.length > 0
+        ? themesMoeCardFilters.allowedThemeTypes
+        : ["op"];
+    const prepared: Candidate[] = [];
+    let duplicateCount = 0;
+    let invalidCount = 0;
+    let malErrorCount = 0;
+
+    try {
+      for (const token of lines) {
+        const malId = extractMalAnimeId(token);
+        if (malId !== null) {
+          if (queuedMalIds.has(malId)) {
+            duplicateCount += 1;
+            continue;
+          }
+          queuedMalIds.add(malId);
+
+          try {
+            const result = await convertThemesMoeMalIds([malId], {
+              apiBase: THEMES_MOE_PROXY_BASE,
+              mode: "all",
+              allowedThemeTypes,
+              removeThemesMoeDuplicates: themesMoeCardFilters.removeThemesMoeDuplicates,
+            });
+
+            if (result.candidates.length === 0) {
+              malErrorCount += 1;
+              continue;
+            }
+
+            let addedForMalId = 0;
+            for (const candidate of result.candidates) {
+              if (existingSourceUrls.has(candidate.sourceUrl)) {
+                duplicateCount += 1;
+                continue;
+              }
+              prepared.push({
+                ...candidate,
+                id: createId("c"),
+              });
+              existingSourceUrls.add(candidate.sourceUrl);
+              addedForMalId += 1;
+            }
+            if (addedForMalId === 0) {
+              if (existingMalIds.has(malId)) {
+                duplicateCount += 1;
+              } else {
+                malErrorCount += 1;
+              }
+              continue;
+            }
+            existingMalIds.add(malId);
+          } catch {
+            malErrorCount += 1;
+          }
+          continue;
+        }
+
+        const videoId = extractYoutubeVideoId(token);
+        if (!videoId) {
+          invalidCount += 1;
+          continue;
+        }
+
+        const sourceUrl = `https://www.youtube.com/watch?v=${videoId}`;
+        if (existingVideoIds.has(videoId) || existingSourceUrls.has(sourceUrl)) {
+          duplicateCount += 1;
+          continue;
+        }
+
+        prepared.push({
+          id: createId("c"),
+          sourceUrl,
+          sourceType: "youtube",
+          videoId,
+          coverUrl: makeThumbnailUrl(videoId, "maxres"),
+          coverFallbackUrl: makeThumbnailUrl(videoId, "hq"),
+        });
+        existingVideoIds.add(videoId);
+        existingSourceUrls.add(sourceUrl);
+      }
+
+      const skippedCount = duplicateCount + invalidCount + malErrorCount;
+      if (prepared.length === 0) {
+        if (duplicateCount > 0 && invalidCount === 0 && malErrorCount === 0) {
+          setAddCardError(copy.addCardDuplicate);
+        } else if (malErrorCount > 0 && invalidCount === 0 && duplicateCount === 0) {
+          setAddCardError(copy.malIdError);
+        } else {
+          setAddCardError(
+            copy.addCardBatchResult(0, skippedCount, duplicateCount, invalidCount, malErrorCount)
+          );
+        }
+        return;
+      }
+
+      addCandidatesToUnranked(prepared);
+
+      if (skippedCount > 0) {
+        setAddCardError(
+          copy.addCardBatchResult(
+            prepared.length,
+            skippedCount,
+            duplicateCount,
+            invalidCount,
+            malErrorCount
+          )
+        );
+        return;
+      }
+
+      setAddCardInput("");
+      setAddCardError(null);
+      setIsAddCardDialogOpen(false);
+    } catch {
+      setAddCardError(copy.malIdError);
+    } finally {
+      setIsAddingCard(false);
+    }
+  }, [addCandidatesToUnranked, addCardInput, candidateList, themesMoeCardFilters]);
+
   const handleMoveCandidateToTier = useCallback(
     (candidateId: string, tierId: string) => {
       setTierState((prev) => {
@@ -526,6 +712,9 @@ export function TierListScreen({
               <button type="button" onClick={handleAddTier} className="btn">
                 {copy.addTier}
               </button>
+              <button type="button" onClick={openAddCardDialog} className="btn">
+                {copy.addCard}
+              </button>
               <button type="button" onClick={handleExportPng} className="btn btn--ghost">
                 {copy.exportPng}
               </button>
@@ -545,6 +734,59 @@ export function TierListScreen({
             </div>
             {exportError ? <p className="tierlist-toolbar__error">{exportError}</p> : null}
           </section>
+        ) : null}
+
+        {isAddCardDialogOpen ? (
+          <div className="tierlist-modal-backdrop" onClick={closeAddCardDialog}>
+            <div
+              className="tierlist-modal panel"
+              role="dialog"
+              aria-modal="true"
+              aria-label={copy.addCard}
+              onClick={(event) => event.stopPropagation()}
+            >
+              <div className="tierlist-modal__head">
+                <p className="tierlist-modal__title">{copy.addCard}</p>
+                <p className="tierlist-modal__hint">{copy.addCardHint}</p>
+              </div>
+              <textarea
+                value={addCardInput}
+                onChange={(event) => setAddCardInput(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+                    event.preventDefault();
+                    void handleAddCard();
+                  }
+                }}
+                placeholder={copy.addCardPrompt}
+                className="tierlist-modal__input"
+                disabled={isAddingCard}
+                autoFocus
+                rows={7}
+              />
+              <div className="tierlist-modal__actions">
+                <button
+                  type="button"
+                  className="btn btn--ghost"
+                  onClick={closeAddCardDialog}
+                  disabled={isAddingCard}
+                >
+                  {copy.addCardCancel}
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    void handleAddCard();
+                  }}
+                  disabled={isAddingCard}
+                >
+                  {isAddingCard ? copy.addCardWorking : copy.addCardSubmit}
+                </button>
+              </div>
+              {addCardError ? <p className="tierlist-modal__error">{addCardError}</p> : null}
+            </div>
+          </div>
         ) : null}
 
         <DndContext

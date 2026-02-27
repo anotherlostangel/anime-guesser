@@ -4,10 +4,18 @@ import { extractYoutubeVideoId } from "./extractYoutubeVideoId";
 import { extractAnimethemesInfo } from "./extractAnimethemesInfo";
 import { makeThumbnailUrl } from "./makeThumbnailUrl";
 
+export type ThemeTypeFilter = "op" | "ed";
+
+export type ThemesMoeCardFilters = {
+  allowedThemeTypes: ThemeTypeFilter[];
+  removeThemesMoeDuplicates: boolean;
+};
+
 export type ParseResult = {
   candidates: Candidate[];
   invalidLines: string[];
   duplicateCount: number;
+  themesMoeCardFilters?: ThemesMoeCardFilters;
 };
 
 export function parseTxtLinks(

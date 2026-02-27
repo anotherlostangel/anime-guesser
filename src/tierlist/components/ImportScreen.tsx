@@ -2,7 +2,7 @@
 import { useCallback, useRef, useState } from "react";
 import type { DragEvent } from "react";
 import type { Candidate } from "../types";
-import type { ParseResult } from "../lib/parseTxtLinks";
+import type { ParseResult, ThemesMoeCardFilters } from "../lib/parseTxtLinks";
 import { parseTxtLinks } from "../lib/parseTxtLinks";
 import {
   MAL_WATCH_STATUS_CODES,
@@ -129,6 +129,33 @@ const readFileAsDataUrl = (file: File) =>
     reader.onerror = () => reject(new Error("Failed to read file"));
     reader.readAsDataURL(file);
   });
+
+function buildThemesMoeCardFilters(
+  themeFilters: Record<MalThemeType, boolean>,
+  removeThemesMoeDuplicates: boolean
+): ThemesMoeCardFilters {
+  const allowedThemeTypes: MalThemeType[] = [];
+  if (themeFilters.op) {
+    allowedThemeTypes.push("op");
+  }
+  if (themeFilters.ed) {
+    allowedThemeTypes.push("ed");
+  }
+  return {
+    allowedThemeTypes,
+    removeThemesMoeDuplicates,
+  };
+}
+
+function withThemesMoeCardFilters(
+  parsed: ParseResult,
+  filters: ThemesMoeCardFilters
+): ParseResult {
+  return {
+    ...parsed,
+    themesMoeCardFilters: filters,
+  };
+}
 
 function buildReportsLog(
   source: string,
@@ -374,6 +401,11 @@ export function ImportScreen({ onContinue, onImportJson }: ImportScreenProps) {
   const [malInput, setMalInput] = useState("");
   const [importLog, setImportLog] = useState<ImportLog | null>(null);
 
+  const currentThemesMoeCardFilters = buildThemesMoeCardFilters(
+    malUserThemeFilters,
+    strictDuplicateFilter
+  );
+
   const clearResults = useCallback(() => {
     setTxtParsed(null);
     setCsvReady(null);
@@ -395,11 +427,14 @@ export function ImportScreen({ onContinue, onImportJson }: ImportScreenProps) {
       clearResults();
       setRawText(text);
       setRemoveDuplicates(false);
-      const parsed = parseTxtLinks(text);
+      const parsed = withThemesMoeCardFilters(
+        parseTxtLinks(text),
+        currentThemesMoeCardFilters
+      );
       setTxtParsed(parsed);
       setImportLog(buildTxtLog(text, false));
     },
-    [clearResults]
+    [clearResults, currentThemesMoeCardFilters]
   );
 
   const handleCsvFile = useCallback(
@@ -413,10 +448,12 @@ export function ImportScreen({ onContinue, onImportJson }: ImportScreenProps) {
         const result = await convertAnimethemesCsv(text, {
           removeThemesMoeDuplicates: strictDuplicateFilter,
         });
-        const parsed =
+        const parsed = withThemesMoeCardFilters(
           result.candidates.length > 0
             ? { candidates: result.candidates, invalidLines: [], duplicateCount: 0 }
-            : parseTxtLinks(result.links.join("\n"), { removeDuplicates: true });
+            : parseTxtLinks(result.links.join("\n"), { removeDuplicates: true }),
+          currentThemesMoeCardFilters
+        );
         setCsvReady({
           parsed,
           reports: result.reports,
@@ -446,7 +483,7 @@ export function ImportScreen({ onContinue, onImportJson }: ImportScreenProps) {
         });
       }
     },
-    [clearResults, strictDuplicateFilter]
+    [clearResults, currentThemesMoeCardFilters, strictDuplicateFilter]
   );
 
   const handleJsonFile = useCallback(
@@ -500,11 +537,14 @@ export function ImportScreen({ onContinue, onImportJson }: ImportScreenProps) {
         allowedThemeTypes: selectedThemeTypes,
         removeThemesMoeDuplicates: strictDuplicateFilter,
       });
-      const parsed: ParseResult = {
+      const parsed: ParseResult = withThemesMoeCardFilters(
+        {
         candidates: result.candidates,
         invalidLines: result.invalidUsers,
         duplicateCount: result.duplicateUsers,
-      };
+        },
+        currentThemesMoeCardFilters
+      );
       setMalUserReady({
         parsed,
         reports: result.reports,
@@ -537,7 +577,7 @@ export function ImportScreen({ onContinue, onImportJson }: ImportScreenProps) {
         invalidEntries: [],
       });
     }
-  }, [clearResults, malUserInput, malUserStatusFilters, malUserThemeFilters, strictDuplicateFilter]);
+  }, [clearResults, currentThemesMoeCardFilters, malUserInput, malUserStatusFilters, malUserThemeFilters, strictDuplicateFilter]);
 
   const handleMalImport = useCallback(async () => {
     clearResults();
@@ -547,11 +587,14 @@ export function ImportScreen({ onContinue, onImportJson }: ImportScreenProps) {
       const result = await convertThemesMoeMalIdsInput(malInput, {
         removeThemesMoeDuplicates: strictDuplicateFilter,
       });
-      const parsed: ParseResult = {
+      const parsed: ParseResult = withThemesMoeCardFilters(
+        {
         candidates: result.candidates,
         invalidLines: result.invalidIds,
         duplicateCount: result.duplicateIds,
-      };
+        },
+        currentThemesMoeCardFilters
+      );
       setMalReady({
         parsed,
         reports: result.reports,
@@ -584,7 +627,7 @@ export function ImportScreen({ onContinue, onImportJson }: ImportScreenProps) {
         invalidEntries: [],
       });
     }
-  }, [clearResults, malInput, strictDuplicateFilter]);
+  }, [clearResults, currentThemesMoeCardFilters, malInput, strictDuplicateFilter]);
 
   const handleImageFiles = useCallback(
     async (files: FileList | File[]) => {
@@ -627,11 +670,14 @@ export function ImportScreen({ onContinue, onImportJson }: ImportScreenProps) {
         }
       }
 
-      const parsed: ParseResult = {
+      const parsed: ParseResult = withThemesMoeCardFilters(
+        {
         candidates,
         invalidLines: invalid,
         duplicateCount: duplicates,
-      };
+        },
+        currentThemesMoeCardFilters
+      );
       const ready: ImageParseResult = {
         parsed,
         names,
@@ -645,7 +691,7 @@ export function ImportScreen({ onContinue, onImportJson }: ImportScreenProps) {
       });
       setImportLog(buildImageLog(ready));
     },
-    [clearResults]
+    [clearResults, currentThemesMoeCardFilters]
   );
 
   const handleTxtDrop = useCallback(
@@ -953,7 +999,10 @@ export function ImportScreen({ onContinue, onImportJson }: ImportScreenProps) {
                 onChange={(event) => {
                   const checked = event.target.checked;
                   setRemoveDuplicates(checked);
-                  const reparsed = parseTxtLinks(rawText, { removeDuplicates: checked });
+                  const reparsed = withThemesMoeCardFilters(
+                    parseTxtLinks(rawText, { removeDuplicates: checked }),
+                    currentThemesMoeCardFilters
+                  );
                   setTxtParsed(reparsed);
                   setImportLog(buildTxtLog(rawText, checked));
                 }}
@@ -965,7 +1014,14 @@ export function ImportScreen({ onContinue, onImportJson }: ImportScreenProps) {
             type="button"
             className="mt-6 rounded-md border border-zinc-700 bg-zinc-900 px-6 py-2 text-sm font-semibold text-zinc-100 disabled:cursor-not-allowed disabled:opacity-50"
             disabled={txtParsed.candidates.length === 0}
-            onClick={() => onContinue(parseTxtLinks(rawText, { removeDuplicates }))}
+            onClick={() =>
+              onContinue(
+                withThemesMoeCardFilters(
+                  parseTxtLinks(rawText, { removeDuplicates }),
+                  currentThemesMoeCardFilters
+                )
+              )
+            }
           >
             {copy.continue}
           </button>
@@ -984,7 +1040,9 @@ export function ImportScreen({ onContinue, onImportJson }: ImportScreenProps) {
             type="button"
             className="mt-6 rounded-md border border-zinc-700 bg-zinc-900 px-6 py-2 text-sm font-semibold text-zinc-100 disabled:cursor-not-allowed disabled:opacity-50"
             disabled={csvReady.parsed.candidates.length === 0}
-            onClick={() => onContinue(csvReady.parsed)}
+            onClick={() =>
+              onContinue(withThemesMoeCardFilters(csvReady.parsed, currentThemesMoeCardFilters))
+            }
           >
             {copy.continue}
           </button>
@@ -1028,7 +1086,9 @@ export function ImportScreen({ onContinue, onImportJson }: ImportScreenProps) {
             type="button"
             className="mt-6 rounded-md border border-zinc-700 bg-zinc-900 px-6 py-2 text-sm font-semibold text-zinc-100 disabled:cursor-not-allowed disabled:opacity-50"
             disabled={malUserReady.parsed.candidates.length === 0}
-            onClick={() => onContinue(malUserReady.parsed)}
+            onClick={() =>
+              onContinue(withThemesMoeCardFilters(malUserReady.parsed, currentThemesMoeCardFilters))
+            }
           >
             {copy.continue}
           </button>
@@ -1051,7 +1111,9 @@ export function ImportScreen({ onContinue, onImportJson }: ImportScreenProps) {
             type="button"
             className="mt-6 rounded-md border border-zinc-700 bg-zinc-900 px-6 py-2 text-sm font-semibold text-zinc-100 disabled:cursor-not-allowed disabled:opacity-50"
             disabled={malReady.parsed.candidates.length === 0}
-            onClick={() => onContinue(malReady.parsed)}
+            onClick={() =>
+              onContinue(withThemesMoeCardFilters(malReady.parsed, currentThemesMoeCardFilters))
+            }
           >
             {copy.continue}
           </button>
@@ -1079,7 +1141,9 @@ export function ImportScreen({ onContinue, onImportJson }: ImportScreenProps) {
             type="button"
             className="mt-6 rounded-md border border-zinc-700 bg-zinc-900 px-6 py-2 text-sm font-semibold text-zinc-100 disabled:cursor-not-allowed disabled:opacity-50"
             disabled={imageReady.parsed.candidates.length === 0}
-            onClick={() => onContinue(imageReady.parsed)}
+            onClick={() =>
+              onContinue(withThemesMoeCardFilters(imageReady.parsed, currentThemesMoeCardFilters))
+            }
           >
             {copy.continue}
           </button>
