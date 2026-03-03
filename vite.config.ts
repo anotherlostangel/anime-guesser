@@ -4,15 +4,20 @@ import { cpSync, existsSync, mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 
 function copyPublicData(): Plugin {
+  const copyDirIfExists = (relativeSrc: string, relativeDest: string): void => {
+    const src = resolve(__dirname, relativeSrc);
+    if (!existsSync(src)) return;
+    const dest = resolve(__dirname, relativeDest);
+    mkdirSync(dest, { recursive: true });
+    cpSync(src, dest, { recursive: true });
+  };
+
   return {
     name: "copy-public-data",
     apply: "build",
     closeBundle() {
-      const src = resolve(__dirname, "public/data");
-      if (!existsSync(src)) return;
-      const dest = resolve(__dirname, "dist/data");
-      mkdirSync(dest, { recursive: true });
-      cpSync(src, dest, { recursive: true });
+      copyDirIfExists("public/data", "dist/data");
+      copyDirIfExists("public/avatars", "dist/avatars");
     },
   };
 }
@@ -40,4 +45,3 @@ export default defineConfig({
     },
   },
 });
-
