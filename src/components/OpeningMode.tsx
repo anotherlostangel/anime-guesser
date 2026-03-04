@@ -543,6 +543,7 @@ function OpeningGame({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const clipStopTimerRef = useRef<number | null>(null);
+  const clipStartSecRef = useRef<number>(0);
   const questionShownAtRef = useRef<number>(performance.now());
   const lastCorrectOptionIndexRef = useRef<number | null>(null);
 
@@ -600,6 +601,29 @@ function OpeningGame({
       audioRef.current.load();
     }
   }, [clearClipStopTimer]);
+
+  const replayClip = useCallback(() => {
+    if (!question) return;
+    const useVideo = withVideo && Boolean(question.video);
+    const mediaEl = useVideo ? videoRef.current : audioRef.current;
+    if (!mediaEl) return;
+
+    const clipSeconds = Math.max(1, Math.min(60, clipDurationSec));
+    mediaEl.pause();
+    try {
+      mediaEl.currentTime = clipStartSecRef.current;
+    } catch {
+      mediaEl.currentTime = 0;
+    }
+    const playPromise = mediaEl.play();
+    if (playPromise && typeof playPromise.then === "function") {
+      void playPromise.catch(() => {});
+    }
+    clearClipStopTimer();
+    clipStopTimerRef.current = window.setTimeout(() => {
+      mediaEl.pause();
+    }, clipSeconds * 1000);
+  }, [clearClipStopTimer, clipDurationSec, question, withVideo]);
 
   useEffect(() => {
     return () => {
@@ -664,6 +688,7 @@ function OpeningGame({
         clipStartMode === "random" && maxStart > 0
           ? Math.random() * maxStart
           : 0;
+      clipStartSecRef.current = start;
 
       try {
         mediaEl.currentTime = start;
@@ -835,6 +860,14 @@ function OpeningGame({
               <span className="game__volume-value">{volumePercent}%</span>
             </div>
           </div>
+          <button
+            type="button"
+            className="btn game__replay"
+            onClick={replayClip}
+            disabled={mediaStatus !== "ready"}
+          >
+            Повторить фрагмент
+          </button>
           <button type="button" className="btn btn--ghost game__exit" onClick={handleExit}>
             Выйти
           </button>

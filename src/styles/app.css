@@ -307,6 +307,10 @@ body {
   width: 100%;
 }
 
+.game__replay {
+  width: 100%;
+}
+
 .game__volume {
   margin-top: 8px;
   border: 2px solid var(--border);
