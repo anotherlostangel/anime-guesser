@@ -750,49 +750,40 @@ export function ImportScreen({ onContinue, onImportJson }: ImportScreenProps) {
       <div>
         <p className="text-xs uppercase tracking-[0.3em] text-zinc-400">{copy.appKicker}</p>
         <h1 className="text-3xl font-semibold text-zinc-100">{copy.createTitle}</h1>
-        <p className="mt-2 text-sm text-zinc-400">{copy.createHint}</p>
       </div>
 
       <div className="grid gap-6 lg:grid-cols-2">
         <div className="choice-panel rounded-2xl px-6 py-6 flex flex-col gap-4">
-          <p className="text-xs uppercase tracking-[0.3em] text-zinc-400">Video</p>
-          <h2 className="text-2xl font-semibold text-zinc-100">{copy.openingsTitle}</h2>
-          <label className="flex items-start gap-3 rounded-xl border border-zinc-700 bg-zinc-900 px-4 py-3 text-sm text-zinc-300">
-            <input
-              type="checkbox"
-              className="mt-0.5"
-              checked={strictDuplicateFilter}
-              onChange={(event) => setStrictDuplicateFilter(event.target.checked)}
-            />
-            <span>
-              <span className="font-semibold text-zinc-100">{copy.hardDuplicateFilterLabel}</span>
-              <span className="mt-1 block text-xs text-zinc-400">{copy.hardDuplicateFilterHint}</span>
-            </span>
-          </label>
+          <div>
+            <div className="flex flex-col gap-0.5">
+              <p className="m-0 text-xs uppercase tracking-[0.3em] text-zinc-400">Video</p>
+              <h2 className="m-0 text-2xl font-semibold text-zinc-100">{copy.openingsTitle}</h2>
+            </div>
 
-          <div className="upload-tile rounded-xl px-5 py-4" onDragOver={(event) => event.preventDefault()} onDrop={handleTxtDrop}>
-            <p className="text-base font-semibold text-zinc-100">{copy.txtTitle}</p>
-            <p className="text-sm text-zinc-400">{copy.txtHint}</p>
-            <button
-              type="button"
-              className="mt-3 rounded-md border border-zinc-700 bg-zinc-900 px-4 py-2 text-sm font-semibold text-zinc-100"
-              onClick={() => txtRef.current?.click()}
-            >
-              {copy.chooseFile}
-            </button>
-            <input
-              ref={txtRef}
-              type="file"
-              accept=".txt"
-              className="hidden"
-              onChange={(event) => {
-                const file = event.target.files?.[0];
-                if (file) {
-                  void handleTxtFile(file);
-                  event.target.value = "";
-                }
-              }}
-            />
+            <div className="upload-tile mt-6 rounded-xl px-5 py-4" onDragOver={(event) => event.preventDefault()} onDrop={handleTxtDrop}>
+              <p className="text-base font-semibold text-zinc-100">{copy.txtTitle}</p>
+              <p className="text-sm text-zinc-400">{copy.txtHint}</p>
+              <button
+                type="button"
+                className="mt-3 rounded-md border border-zinc-700 bg-zinc-900 px-4 py-2 text-sm font-semibold text-zinc-100"
+                onClick={() => txtRef.current?.click()}
+              >
+                {copy.chooseFile}
+              </button>
+              <input
+                ref={txtRef}
+                type="file"
+                accept=".txt"
+                className="hidden"
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  if (file) {
+                    void handleTxtFile(file);
+                    event.target.value = "";
+                  }
+                }}
+              />
+            </div>
           </div>
 
           <div className="upload-tile rounded-xl px-5 py-4" onDragOver={(event) => event.preventDefault()} onDrop={handleCsvDrop}>
@@ -859,6 +850,15 @@ export function ImportScreen({ onContinue, onImportJson }: ImportScreenProps) {
               className="mt-3 w-full rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 outline-none placeholder:text-zinc-500"
               placeholder={copy.malUsernamePlaceholder}
             />
+            <label className="mt-3 flex items-start gap-3 rounded-xl border border-zinc-700 bg-zinc-900 px-4 py-3 text-sm text-zinc-300">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={strictDuplicateFilter}
+                onChange={(event) => setStrictDuplicateFilter(event.target.checked)}
+              />
+              <span className="font-semibold text-zinc-100">{copy.hardDuplicateFilterLabel}</span>
+            </label>
 
             <div className="mt-3 grid gap-2 md:grid-cols-2">
               <p className="md:col-span-2 text-xs uppercase tracking-[0.15em] text-zinc-500">
@@ -932,6 +932,15 @@ export function ImportScreen({ onContinue, onImportJson }: ImportScreenProps) {
               className="mt-3 w-full rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 outline-none placeholder:text-zinc-500"
               placeholder={copy.malIdPlaceholder}
             />
+            <label className="mt-3 flex items-start gap-3 rounded-xl border border-zinc-700 bg-zinc-900 px-4 py-3 text-sm text-zinc-300">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={strictDuplicateFilter}
+                onChange={(event) => setStrictDuplicateFilter(event.target.checked)}
+              />
+              <span className="font-semibold text-zinc-100">{copy.hardDuplicateFilterLabel}</span>
+            </label>
             <button
               type="button"
               className="mt-3 rounded-md border border-zinc-700 bg-zinc-900 px-4 py-2 text-sm font-semibold text-zinc-100 disabled:cursor-not-allowed disabled:opacity-50"
@@ -944,9 +953,11 @@ export function ImportScreen({ onContinue, onImportJson }: ImportScreenProps) {
           </div>
         </div>
 
-        <div className="choice-panel rounded-2xl px-6 py-6">
-          <p className="text-xs uppercase tracking-[0.3em] text-zinc-400">Images</p>
-          <h2 className="text-2xl font-semibold text-zinc-100">{copy.imagesTitle}</h2>
+        <div className="choice-panel self-start h-fit rounded-2xl px-6 py-6">
+          <div className="flex flex-col gap-0.5">
+            <p className="m-0 text-xs uppercase tracking-[0.3em] text-zinc-400">Images</p>
+            <h2 className="m-0 text-2xl font-semibold text-zinc-100">{copy.imagesTitle}</h2>
+          </div>
           <div
             className="upload-tile mt-6 flex min-h-[280px] flex-col items-center justify-center gap-4 rounded-xl px-6 py-6 text-center"
             onDragOver={(event) => event.preventDefault()}

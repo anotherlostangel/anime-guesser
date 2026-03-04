@@ -13,12 +13,28 @@ export type Question = {
   correctAnimeId: string;
 };
 
+export type OpeningQuestion = {
+  id: string;
+  audio: string;
+  video?: string;
+  durationSec?: number;
+  themeType?: string;
+  themeName?: string;
+  correctAnimeId: string;
+};
+
 export type Dataset = {
   anime: Anime[];
   questions: Question[];
 };
 
+export type OpeningDataset = {
+  anime: Anime[];
+  questions: OpeningQuestion[];
+};
+
 let cached: Promise<Dataset> | null = null;
+let cachedOpenings: Promise<OpeningDataset> | null = null;
 
 async function fetchJson<T>(url: string): Promise<T> {
   let res: Response;
@@ -46,4 +62,20 @@ export function loadDataset(): Promise<Dataset> {
     cached = fetchJson<Dataset>("/api/dataset");
   }
   return cached;
+}
+
+export async function loadOpeningDataset(): Promise<OpeningDataset> {
+  if (!cachedOpenings) {
+    cachedOpenings = (async () => {
+      const [anime, questions] = await Promise.all([
+        fetchJson<Anime[]>("/openings/data/anime.json"),
+        fetchJson<OpeningQuestion[]>("/openings/data/questions.json"),
+      ]);
+      return {
+        anime: Array.isArray(anime) ? anime : [],
+        questions: Array.isArray(questions) ? questions : [],
+      };
+    })();
+  }
+  return cachedOpenings;
 }

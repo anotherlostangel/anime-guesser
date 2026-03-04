@@ -1,5 +1,6 @@
 # Exclude frame images from source/build paths and any nested frames dir.
 public/frames/
+public/openings/
 dist/frames/
 **/frames/
 
@@ -21,3 +22,9 @@ scripts/link_collector/*.log
 scripts/link_collector/*.progress.json
 scripts/link_collector/return
 scripts/link_collector/__pycache__/
+
+# Openings runtime artifacts.
+scripts/openings/.cache/
+scripts/openings/__pycache__/
+public/openings/data/download.progress.json
+public/openings/data/audio.progress.json

@@ -1,82 +1,344 @@
-﻿# Anime Frame Guesser
+# Anime Quiz Arena
 
-Статическая игра «Угадай аниме по одному кадру». Кадры и вопросы заранее вычисляются локальными скриптами — во время игры ничего не генерируется и не скачивается.
+Локальная игра и набор пайплайнов для:
 
-## Быстрый старт
+- `Угадай по кадру` (соло)
+- `Угадай по опенингу` (соло)
+- `Мультиплеер` (кадры/опенинги)
+- `Tier-list Studio`
+
+Проект разделен на 2 части:
+
+- фронтенд (Vite + React)
+- backend (Fastify + Prisma + Socket.IO) для мультиплеера/авторизации
+
+Медиа и датасеты подготавливаются скриптами заранее.
+
+## Короткие команды (шпаргалка)
+
+| Команда | Что делает |
+| --- | --- |
+| `npm run dev` | Запускает фронтенд (Vite) на `127.0.0.1:5173` |
+| `npm run dev:server` | Запускает backend в watch-режиме |
+| `npm run test` | Прогоняет unit-тесты |
+| `npm run build` | Прод-сборка фронтенда |
+| `npm run build:dataset` | Сборка `public/data/anime.json` и `questions.json` из `public/frames` |
+| `npm run links:from-csv` | Генерация файла `scripts/link_collector/links` из CSV |
+| `npm run links:from-json` | Генерация файла `scripts/link_collector/links` из JSON |
+| `npm run collect:m3u8` | Сбор m3u8 (и, по умолчанию, извлечение кадров) через Selenium |
+| `npm run extract:frames` | Извлечение кадров из `scripts/link_collector/return` |
+| `npm run extract` | Быстрый цикл: `titles -> extract:frames -> build:dataset` |
+| `npm run op:download` | Скачивание опенингов по MAL (themes.moe + зеркала + фильтры) |
+| `npm run op:audio` | Извлечение аудио из скачанных опенингов |
+| `npm run op:dataset` | Сборка датасета режима опенингов |
+| `npm run op:build` | Полный цикл опенингов (`download -> audio -> dataset`) |
+| `npm run db:push` | Применение Prisma-схемы в БД |
+| `npm run prisma:generate` | Генерация Prisma Client |
+
+Передача аргументов в npm-скрипт:
 
 ```bash
-npm install
-npm run dev
+npm run <script> -- --flag value
 ```
 
-Откройте адрес, который покажет Vite. Если датасет ещё не собран, игра покажет ошибку — см. раздел «Сборка датасета».
-Если `localhost:5173` не открывается, убедитесь, что dev‑сервер запущен и попробуйте `http://127.0.0.1:5173/`.
+Пример:
+
+```bash
+npm run op:download -- --mal-users "user1,user2" --theme-types op
+```
 
 ## Требования
 
 - Node.js + npm
-- Python 3.x (для `scripts/link_collector`, нужен `selenium`)
-- ffmpeg/ffprobe в PATH (извлечение кадров, `download:m3u8`)
-- Chrome/Chromium (для Selenium‑скриптов)
-  Если браузер не в PATH, задайте полный путь через `CHROME_BIN` (например `/opt/google/chrome/google-chrome`).
-  Если chromedriver не найден, можно указать его через `CHROMEDRIVER` или дать скриптам скачать его автоматически.
+- Python 3.x
+- зависимости Python: `pip install -r requirements.txt`
+- `ffmpeg` и `ffprobe` в `PATH`
+- Chrome/Chromium (для Selenium-скриптов)
+- chromedriver (или автоподхват через selenium manager)
 
+Дополнительно для backend:
 
-## Сборка датасета
+- Prisma + SQLite (по умолчанию)
+- `.env` (можно скопировать из `.env.example`)
 
-Нужны кадры в `public/frames` и файлы `public/data/anime.json` + `public/data/questions.json`.
+## Установка
 
-### Вариант A — через m3u8 (автоматизация)
+```bash
+npm install
+pip install -r requirements.txt
+npm run prisma:generate
+npm run db:push
+```
 
-1) Подготовьте список тайтлов. По умолчанию CSV берётся из `public/Anixart_Bookmarks_*.csv`, JSON — из `public/aqoshy_animes.json`. Свой путь можно указать через `--csv` или `--json` (пример: `npm run links:from-csv -- --csv "<path>"`).
-2) `npm run links:from-csv` или `npm run links:from-json` — собирает ссылки в `scripts/link_collector/links`.
-3) `npm run collect:m3u8` — собирает m3u8 и сразу скачивает сегменты/сохраняет кадры в `public/frames`.
-   Если нужны только ссылки: `npm run collect:m3u8 -- --collect-only`.
-4) `npm run build:dataset` — генерирует `public/data/anime.json` и `public/data/questions.json`.
+## Запуск
 
-Можно одним шагом: `npm run extract` (запускает `titles`, `extract:frames`, `build:dataset`).
+### Фронтенд (без backend)
 
-### Вариант B — кадры уже есть
+```bash
+npm run dev
+```
 
-1) Разложите `.webp` по папкам: `public/frames/<Название аниме>/...`.
-2) `npm run build:dataset`.
+### Полный локальный режим (рекомендуется)
+
+Терминал 1:
+
+```bash
+npm run dev:server
+```
+
+Терминал 2:
+
+```bash
+npm run dev
+```
+
+Адрес фронта: `http://127.0.0.1:5173/`
+
+## Пайплайн кадров (режим "Угадай по кадру")
+
+### Если кадры уже готовы
+
+1. Положите кадры в `public/frames/<Название аниме>/*.webp`
+2. Соберите датасет:
+
+```bash
+npm run build:dataset
+```
+
+### Если нужно собирать с источников
+
+1. Сгенерируйте список ссылок:
+
+```bash
+npm run links:from-csv
+# или
+npm run links:from-json
+```
+
+2. Соберите m3u8 и кадры:
+
+```bash
+npm run collect:m3u8
+```
+
+3. Соберите датасет:
+
+```bash
+npm run build:dataset
+```
+
+### Полезно
+
+- `npm run collect:m3u8 -- --collect-only`  
+  Только сбор m3u8 без извлечения кадров
+- `npm run extract:frames`  
+  Отдельный прогон извлечения кадров по файлу `scripts/link_collector/return`
+- `npm run download:m3u8 -- "<m3u8_url>" --out "<file.mp4>"`  
+  Ручная загрузка и склейка одного m3u8
+
+## Пайплайн опенингов (режим "Угадай по опенингу")
+
+### Базовый сценарий
+
+```bash
+npm run op:download -- --mal-users "user1,user2"
+npm run op:audio
+npm run op:dataset
+```
+
+Или одним шагом:
+
+```bash
+npm run op:build
+```
+
+### Где лежат данные
+
+- видео: `public/openings/videos/<Русское название>/<OP|ED>/...`
+- аудио: `public/openings/audio/<Русское название>/<OP|ED>/clip.mp3`
+- мета: `public/openings/data/openings.meta.json`
+- датасет: `public/openings/data/anime.json`, `public/openings/data/questions.json`
+
+### Прогресс и возобновление
+
+- `op:download` пишет чекпоинт: `public/openings/data/download.progress.json`
+- `op:audio` пишет чекпоинт: `public/openings/data/audio.progress.json`
+
+### Сброс прогресса опенингов
+
+Только чекпоинты:
+
+```powershell
+Remove-Item public\openings\data\download.progress.json -Force
+Remove-Item public\openings\data\audio.progress.json -Force
+```
+
+Полный сброс всех скачанных опенингов:
+
+```powershell
+Remove-Item -Recurse -Force public\openings
+```
+
+## Описание скриптов (`scripts/`)
+
+### Корневые скрипты
+
+| Скрипт | Назначение |
+| --- | --- |
+| `scripts/init_titles.ts` | Интерактивное заполнение `titles.config.json` по папкам видео (`--edit`, `--force`) |
+| `scripts/build_dataset_from_frames.ts` | Сборка `anime.json/questions.json` из `public/frames` |
+| `scripts/generate_avatars.py` | Генерация SVG-аватаров в `public/avatars` |
+
+### Скрипты кадров (`scripts/link_collector/`)
+
+| Скрипт | Назначение |
+| --- | --- |
+| `build_links_from_csv.py` | Поиск тайтлов и генерация `links` из CSV (Shikimori + fallback на Animelib) |
+| `build_links_from_json.py` | Аналогично, но из JSON-экспорта |
+| `collector.py` | Selenium-сниффер m3u8; может сразу извлекать кадры; умеет resume |
+| `extract_frames.py` | Извлечение кадров по `return` (после сбора m3u8) |
+| `download_m3u8.py` | Ручная загрузка и склейка одного m3u8 в mp4 |
+| `chrome_utils.py` | Вспомогательная настройка Chrome/chromedriver |
+
+### Скрипты опенингов (`scripts/openings/`)
+
+| Скрипт | Назначение |
+| --- | --- |
+| `download_openings.py` | Импорт тем через themes.moe по MAL users/ids, фильтры, зеркала, fallback, прогресс |
+| `extract_audio.py` | Извлечение mp3-дорожек из видео опенингов, с прогрессом |
+| `build_opening_dataset.py` | Сборка датасета режима опенингов из `openings.meta.json` |
+| `ru_title_resolver.py` | Разрешение русских названий (Shikimori + overrides) |
+| `themes_moe_client.py` | Клиент themes.moe API и фильтрация тем |
+| `visual_clean.py` | Опциональная пост-обработка видео (clean modes) |
+| `manual_overrides.json` | Ручные переопределения русских названий по MAL ID |
+
+## NPM-команды (подробно)
+
+### Приложение и backend
+
+| Команда | Описание |
+| --- | --- |
+| `npm run dev` | Фронтенд dev-сервер Vite |
+| `npm run dev:web` | Алиас `dev` |
+| `npm run dev:server` | Backend в watch-режиме (`server/index.ts`) |
+| `npm run start:server` | Backend без watch |
+| `npm run build` | Production build фронтенда |
+| `npm run preview` | Локальный предпросмотр build |
+| `npm run test` | Unit-тесты |
+
+### Датасет кадров
+
+| Команда | Описание |
+| --- | --- |
+| `npm run titles` | Интерактивное заполнение `titles.config.json` |
+| `npm run links:from-csv` | Генерация `scripts/link_collector/links` из CSV |
+| `npm run links:from-json` | Генерация `scripts/link_collector/links` из JSON |
+| `npm run collect:m3u8` | Сбор m3u8 и извлечение кадров |
+| `npm run collect+extract` | Алиас `collect:m3u8` |
+| `npm run extract:frames` | Извлечение кадров из `return` |
+| `npm run download:m3u8` | Ручная загрузка одного m3u8 |
+| `npm run build:dataset` | Сборка `public/data/anime.json` и `questions.json` |
+| `npm run extract` | `titles -> extract:frames -> build:dataset` |
+
+### Датасет опенингов
+
+| Команда | Описание |
+| --- | --- |
+| `npm run op:download` | Скачивание опенингов через themes.moe |
+| `npm run op:audio` | Извлечение аудио |
+| `npm run op:dataset` | Сборка `public/openings/data/anime.json` и `questions.json` |
+| `npm run op:build` | Полный цикл (`op:download && op:audio && op:dataset`) |
+
+### Прочее
+
+| Команда | Описание |
+| --- | --- |
+| `npm run avatars:generate` | Генерация локальных SVG-аватаров |
+| `npm run prisma:generate` | Генерация Prisma Client |
+| `npm run db:push` | Применение схемы Prisma в БД |
+
+## Часто используемые аргументы скриптов
+
+### `op:download`
+
+- `--mal-users "u1,u2"`
+- `--mal-ids "5114,9253"`
+- `--merge-mode ordered_union|intersection|weighted`
+- `--theme-types op|ed|op,ed`
+- `--watch-statuses watching,completed,on_hold,dropped,plan_to_watch`
+- `--hard-duplicate-filter`
+- `--limit 100`
+- `--force`
+- `--dry-run`
+- `--visual-clean-mode none|sub_mask|safe_crop|auto`
+- `--progress-file <path>`
+
+Пример:
+
+```bash
+npm run op:download -- --mal-users "user1,user2" --theme-types op --hard-duplicate-filter
+```
+
+### `op:audio`
+
+- `--force`
+- `--bitrate 192k`
+- `--no-normalize`
+- `--progress-file <path>`
+
+### `op:dataset`
+
+- `--include-ru-pending`
+- `--output-root <path>`
+
+### `collect:m3u8`
+
+- `--collect-only`
+- `--workers 3`
+- `--sample-count 20`
+- `--segment-cap 300`
+- `--segment-jitter 0.25`
+- `--progress-file <path>`
+- `--extract-progress-file <path>`
+- `--force`
+
+### `extract:frames`
+
+- `--workers 2`
+- `--sample-count 20`
+- `--segment-cap 300`
+- `--segment-jitter 0.25`
+- `--progress-file <path>`
+- `--no-resume`
 
 ## Структура данных
 
-- Исходные видео или временные сегменты: `./public/videos/<AnimeKey>/<...>`
-- Кадры для статики: `./public/frames/<AnimeKey>/<episodeBase>.webp`
-- Данные игры: `./public/data/anime.json`, `./public/data/questions.json`
+- кадры: `public/frames/...`
+- датасет кадров: `public/data/anime.json`, `public/data/questions.json`
+- опенинги: `public/openings/...`
+- временные видео для frame-пайплайна: `public/videos/...`
 
-### Что такое slug
-`animeSlug` — безопасная версия `AnimeKey` для ID и внутренних ссылок. Кадры теперь лежат в папке с исходным именем тайтла.
+## Конфиги
 
-## Без апскейла (no upscale)
-Кадры масштабируются **только вниз** до `maxWidth × maxHeight`. Если исходник меньше, он сохраняется без увеличения. Это помогает избежать потери качества и лишнего веса файлов.
+- `dataset.config.json` — параметры frame-пайплайна
+- `titles.config.json` — русские названия для frame-режима
+- `.env` — backend/DB/JWT
 
-## Размер датасета
-По умолчанию `extract:frames` берёт до 20 кадров на эпизод (`--sample-count`). Это может быть много при больших коллекциях. Используйте `questionsTarget` в `dataset.config.json`, чтобы ограничить количество вопросов и равномерно распределить кадры между тайтлами.
-
-## Законность
-Используйте только те видео, на которые у вас есть права/разрешение. В режиме сборки через m3u8 скрипты обращаются к внешним источникам и скачивают сегменты — убедитесь, что это допустимо.
+Минимальный `.env` можно взять из `.env.example`.
 
 ## Деплой
-Проект полностью статический. Сборка:
+
+Фронтенд:
 
 ```bash
 npm run build
 npm run preview
 ```
 
-Готовую папку `dist/` можно отдавать любым статическим сервером (например, nginx).
+Backend нужен отдельно (для мультиплеера/авторизации), фронт сам по себе не покрывает сетевой функционал.
 
-## Полезные команды
+## Примечания
 
-- `npm run titles` — заполнить `titles.config.json`
-- `npm run links:from-csv` — собрать список ссылок (Shikimori/Animelib) из CSV
-- `npm run links:from-json` — собрать список ссылок (Shikimori/Animelib) из JSON
-- `npm run collect:m3u8` — собрать m3u8 и сразу извлечь кадры (сохранение в `public/frames`)
-- `npm run collect+extract` — то же, что и `collect:m3u8`
-- `npm run extract:frames` — извлечь кадры из `scripts/link_collector/return`
-- `npm run download:m3u8 -- "<m3u8_url>" --out "<file.mp4>"` — скачать и сшить mp4 по манифесту
-- `npm run build:dataset` — собрать датасет
-- `npm run extract` — полный цикл
+- Используйте только источники и медиа, на которые у вас есть право доступа.
+- При локальной разработке желательно запускать фронт и backend параллельно.
+- Для диагностики пайплайнов проверяйте файлы логов в `scripts/link_collector/*.log` и `public/openings/data/*.progress.json`.

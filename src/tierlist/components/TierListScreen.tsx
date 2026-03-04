@@ -22,6 +22,7 @@ import {
 import type { Candidate, TierState } from "../types";
 import { saveAutosave } from "../lib/autosave";
 import { convertThemesMoeMalIds } from "../lib/convertAnimethemesCsv";
+import type { MalThemeType } from "../lib/convertAnimethemesCsv";
 import { createDefaultTiers, getUniqueTierColor } from "../lib/defaultTiers";
 import { extractMalAnimeId } from "../lib/extractMalAnimeId";
 import { exportToJson } from "../lib/exportToJson";
@@ -500,7 +501,7 @@ export function TierListScreen({
         .filter((value): value is number => value !== null)
     );
     const queuedMalIds = new Set<number>();
-    const allowedThemeTypes =
+    const allowedThemeTypes: MalThemeType[] =
       themesMoeCardFilters.allowedThemeTypes.length > 0
         ? themesMoeCardFilters.allowedThemeTypes
         : ["op"];

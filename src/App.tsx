@@ -6,11 +6,11 @@ import Menu from "./components/Menu";
 import Multiplayer from "./components/Multiplayer";
 import ProfileMenu from "./components/ProfileMenu";
 import Results from "./components/Results";
-import RoutePlaceholder from "./components/RoutePlaceholder";
 import AvatarImage from "./components/AvatarImage";
 import TierList from "./components/TierList";
+import OpeningMode from "./components/OpeningMode";
 import { logoutSession, restoreAuthSession, type AuthSession, type AuthUser } from "./lib/auth";
-import { loadDataset, type Dataset } from "./lib/data";
+import { loadDataset, loadOpeningDataset, type Anime, type Dataset } from "./lib/data";
 import {
   leaveCurrentLobby,
   resetMultiplayerClient,
@@ -43,6 +43,7 @@ import {
   QUICK_FRAME_DEFAULT_DURATION_MS,
   clampQuickFrameDurationMs,
 } from "./lib/quick-frame-mode";
+import { clearOpeningLastSummary } from "./lib/opening-storage";
 
 const DEFAULT_SESSION_LENGTH = 20;
 
@@ -69,6 +70,12 @@ export default function App() {
   const [isAuthLoading, setIsAuthLoading] = useState(true);
   const [authSession, setAuthSession] = useState<AuthSession | null>(null);
   const [routePath, setRoutePath] = useState<AppRoute>(readInitialRoute);
+  const [openingMultiplayerAnime, setOpeningMultiplayerAnime] = useState<Anime[] | null>(
+    null
+  );
+  const [openingMultiplayerError, setOpeningMultiplayerError] = useState<string | null>(
+    null
+  );
   const [frameView, setFrameView] = useState<FrameViewState>("menu");
   const [resumeSession, setResumeSession] = useState<StoredSession | null>(null);
   const [results, setResults] = useState<SessionResult | null>(null);
@@ -244,7 +251,15 @@ export default function App() {
     const previousRoute = previousRouteRef.current;
     previousRouteRef.current = routePath;
 
-    if (previousRoute !== "/multiplayer" || routePath === "/multiplayer") {
+    if (previousRoute === "/game/opening" && routePath !== "/game/opening") {
+      clearOpeningLastSummary();
+    }
+
+    const wasMultiplayerRoute =
+      previousRoute === "/multiplayer" || previousRoute === "/multiplayer/opening";
+    const isMultiplayerRoute =
+      routePath === "/multiplayer" || routePath === "/multiplayer/opening";
+    if (!wasMultiplayerRoute || isMultiplayerRoute) {
       return;
     }
 
@@ -264,10 +279,32 @@ export default function App() {
   }, [routePath, authSession]);
 
   useEffect(() => {
-    if (!authSession || routePath === "/multiplayer") return;
+    if (
+      !authSession ||
+      routePath === "/multiplayer" ||
+      routePath === "/multiplayer/opening"
+    ) {
+      return;
+    }
     const unsubscribe = subscribeMultiplayerState(() => {});
     return () => unsubscribe();
   }, [authSession?.user.id, routePath]);
+
+  useEffect(() => {
+    if (routePath !== "/multiplayer" && routePath !== "/multiplayer/opening") {
+      return;
+    }
+    if (openingMultiplayerAnime || openingMultiplayerError) return;
+    void loadOpeningDataset()
+      .then((payload) => {
+        setOpeningMultiplayerAnime(payload.anime);
+      })
+      .catch((error) => {
+        setOpeningMultiplayerError(
+          error instanceof Error ? error.message : String(error)
+        );
+      });
+  }, [openingMultiplayerAnime, openingMultiplayerError, routePath]);
 
   if (isLoading || isAuthLoading) {
     return (
@@ -305,7 +342,10 @@ export default function App() {
 
   return (
     <div className="app">
-      {routePath !== "/multiplayer" && routePath !== "/game/frame" && (
+      {routePath !== "/multiplayer" &&
+        routePath !== "/multiplayer/opening" &&
+        routePath !== "/game/frame" &&
+        routePath !== "/game/opening" && (
         <header className="account">
           <button
             type="button"
@@ -419,28 +459,35 @@ export default function App() {
         </>
       )}
 
-      {routePath === "/multiplayer" && (
-        <Multiplayer
-          user={authSession.user}
-          anime={dataset.anime}
-          onBack={() => navigate("/")}
-          onLogout={handleLogout}
-          onUserUpdated={handleUserUpdated}
-        />
+      {(routePath === "/multiplayer" || routePath === "/multiplayer/opening") && (
+        <>
+          {!openingMultiplayerAnime && !openingMultiplayerError && (
+            <section className="panel">
+              <h1 className="title">{t.loading}</h1>
+            </section>
+          )}
+          {openingMultiplayerError && (
+            <section className="panel">
+              <h1 className="title">{t.failedDatasetTitle}</h1>
+              <p>{openingMultiplayerError}</p>
+            </section>
+          )}
+          {openingMultiplayerAnime && (
+            <Multiplayer
+              user={authSession.user}
+              frameAnime={dataset.anime}
+              openingAnime={openingMultiplayerAnime}
+              defaultMode={routePath === "/multiplayer/opening" ? "opening" : "frame"}
+              onBack={() => navigate("/")}
+              onLogout={handleLogout}
+              onUserUpdated={handleUserUpdated}
+            />
+          )}
+        </>
       )}
 
       {routePath === "/game/opening" && (
-        <RoutePlaceholder
-          badge={t.openingBadge}
-          title={t.openingTitle}
-          description={t.openingDescription}
-          onBack={() => navigate("/")}
-          actionLabel={t.openingAction}
-          onAction={() => {
-            setFrameView("menu");
-            navigate("/game/frame");
-          }}
-        />
+        <OpeningMode onBack={() => navigate("/")} />
       )}
 
       {routePath === "/tier-list" && (

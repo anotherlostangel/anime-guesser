@@ -31,12 +31,22 @@ test("sanitizeMultiplayerRoundsForClient exposes only current round payload", ()
     questionIndex: -1,
     questionId: "",
     questionImage: "",
+    questionAudio: "",
+    questionVideo: "",
+    mediaStartAt: null,
+    mediaClipStartSec: 0,
+    mediaClipDurationSec: 0,
     optionAnimeIds: [],
   });
   assert.deepEqual(rounds[1], {
     questionIndex: 20,
     questionId: "q-b",
     questionImage: "/api/frame/b",
+    questionAudio: "",
+    questionVideo: "",
+    mediaStartAt: null,
+    mediaClipStartSec: 0,
+    mediaClipDurationSec: 0,
     optionAnimeIds: ["b1", "b2", "b3", "b4"],
   });
   assert.equal("correctAnimeId" in (rounds[1] ?? {}), false);

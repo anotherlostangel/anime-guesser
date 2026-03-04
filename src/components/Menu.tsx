@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { Anime } from "../lib/data";
-import { i18n, interpolate } from "../lib/i18n";
+import { i18n } from "../lib/i18n";
 import {
   QUICK_FRAME_DEFAULT_DURATION_MS,
   QUICK_FRAME_MAX_DURATION_MS,
@@ -147,7 +147,6 @@ export default function Menu({
     <section className="panel menu">
       <div className="menu__badge">{t.badge}</div>
       <h1 className="title">{t.title}</h1>
-      <p className="subtitle">{t.subtitle}</p>
 
       <div className="menu__section">
         <div className="menu__label">{t.cardsCountLabel}</div>
@@ -197,13 +196,6 @@ export default function Menu({
           <button type="button" className="chip" onClick={clearAllTitles}>
             {t.clearAll}
           </button>
-        </div>
-
-        <div className="menu__hint">
-          {interpolate(t.selectedCount, {
-            selected: selectedAnimeIds.length,
-            total: sortedTitles.length,
-          })}
         </div>
 
         <div className="menu__titles" role="listbox" aria-label={t.titlesListAria}>
@@ -265,11 +257,6 @@ export default function Menu({
               {`${preset}${t.quickFrameDurationSuffix}`}
             </button>
           ))}
-        </div>
-        <div className="menu__hint">
-          {interpolate(t.quickFrameModeHint, {
-            ms: quickFrameDurationMs,
-          })}
         </div>
       </div>
 

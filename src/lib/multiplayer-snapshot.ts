@@ -1,9 +1,15 @@
 export type MultiplayerSnapshotPhase = "answering" | "reveal" | "finished";
+export type MultiplayerGameMode = "frame" | "opening";
 
 export type MultiplayerRuntimeRound = {
   questionIndex: number;
   questionId: string;
   questionImage: string;
+  questionAudio?: string;
+  questionVideo?: string;
+  mediaStartAt?: number | null;
+  mediaClipStartSec?: number;
+  mediaClipDurationSec?: number;
   correctAnimeId: string;
   optionAnimeIds: string[];
 };
@@ -12,6 +18,11 @@ export type MultiplayerSnapshotRound = {
   questionIndex: number;
   questionId: string;
   questionImage: string;
+  questionAudio?: string;
+  questionVideo?: string;
+  mediaStartAt?: number | null;
+  mediaClipStartSec?: number;
+  mediaClipDurationSec?: number;
   correctAnimeId?: string;
   optionAnimeIds: string[];
 };
@@ -41,6 +52,11 @@ export function sanitizeMultiplayerRoundsForClient(input: {
         questionIndex: -1,
         questionId: "",
         questionImage: "",
+        questionAudio: "",
+        questionVideo: "",
+        mediaStartAt: null,
+        mediaClipStartSec: 0,
+        mediaClipDurationSec: 0,
         optionAnimeIds: [],
       };
     }
@@ -49,6 +65,16 @@ export function sanitizeMultiplayerRoundsForClient(input: {
       questionIndex: round.questionIndex,
       questionId: round.questionId,
       questionImage: round.questionImage,
+      questionAudio: round.questionAudio ?? "",
+      questionVideo: round.questionVideo ?? "",
+      mediaStartAt:
+        typeof round.mediaStartAt === "number" ? round.mediaStartAt : null,
+      mediaClipStartSec:
+        typeof round.mediaClipStartSec === "number" ? round.mediaClipStartSec : 0,
+      mediaClipDurationSec:
+        typeof round.mediaClipDurationSec === "number"
+          ? round.mediaClipDurationSec
+          : 0,
       ...(input.phase !== "answering"
         ? { correctAnimeId: round.correctAnimeId }
         : {}),

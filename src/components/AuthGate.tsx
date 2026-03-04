@@ -202,6 +202,8 @@ export default function AuthGate({ onAuthenticated }: AuthGateProps) {
               className="menu__input"
               value={loginValue}
               onChange={(event) => setLoginValue(event.target.value)}
+              placeholder="aqoshy"
+              autoComplete="username"
               minLength={authValidation.loginMin}
               maxLength={authValidation.loginMax}
               required
@@ -215,6 +217,8 @@ export default function AuthGate({ onAuthenticated }: AuthGateProps) {
               className="menu__input"
               value={loginPassword}
               onChange={(event) => setLoginPassword(event.target.value)}
+              placeholder="••••••••"
+              autoComplete="current-password"
               minLength={authValidation.passwordMin}
               maxLength={authValidation.passwordMax}
               required
@@ -248,6 +252,8 @@ export default function AuthGate({ onAuthenticated }: AuthGateProps) {
               className="menu__input"
               value={registerLogin}
               onChange={(event) => setRegisterLogin(event.target.value)}
+              placeholder="new_user"
+              autoComplete="username"
               minLength={authValidation.loginMin}
               maxLength={authValidation.loginMax}
               required
@@ -261,6 +267,8 @@ export default function AuthGate({ onAuthenticated }: AuthGateProps) {
               className="menu__input"
               value={registerPassword}
               onChange={(event) => setRegisterPassword(event.target.value)}
+              placeholder="Минимум 6 символов"
+              autoComplete="new-password"
               minLength={authValidation.passwordMin}
               maxLength={authValidation.passwordMax}
               required

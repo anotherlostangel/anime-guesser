@@ -30,6 +30,10 @@ import {
 import { prisma } from "./db";
 import { loadDataset, type Dataset } from "./dataset";
 import {
+  loadOpeningDataset,
+  type OpeningDataset,
+} from "./opening-dataset";
+import {
   resolveAnimethemesCover,
   resolveAnimethemesSearch,
 } from "./animethemes-proxy";
@@ -60,7 +64,7 @@ import {
   isHeartbeatStale,
   shouldRemoveDisconnectedMember,
 } from "../src/lib/presence.ts";
-import { createSafeQuestionRef } from "../src/lib/frame-access.ts";
+import { buildSafeQuestionId, createSafeQuestionRef } from "../src/lib/frame-access.ts";
 import {
   QUICK_FRAME_DEFAULT_DURATION_MS,
   QUICK_FRAME_MAX_DURATION_MS,
@@ -70,6 +74,7 @@ import {
 import {
   sanitizeMultiplayerAnswersForClient,
   sanitizeMultiplayerRoundsForClient,
+  type MultiplayerGameMode,
   type MultiplayerSnapshotAnswer,
   type MultiplayerSnapshotRound,
 } from "../src/lib/multiplayer-snapshot.ts";
@@ -103,6 +108,11 @@ type RuntimeRound = {
   questionIndex: number;
   questionId: string;
   questionImage: string;
+  questionAudio: string;
+  questionVideo: string;
+  mediaStartAt: number | null;
+  mediaClipStartSec: number;
+  mediaClipDurationSec: number;
   correctAnimeId: string;
   optionAnimeIds: string[];
 };
@@ -113,12 +123,15 @@ type RuntimeGame = {
   playerIds: string[];
   answerTimerSec: number;
   revealTimerSec: number;
+  gameMode: MultiplayerGameMode;
   quickFrameMode: boolean;
   quickFrameDurationMs: number;
   frameSyncTimeoutAt: number | null;
   frameShowAt: number | null;
   frameHideAt: number | null;
   frameLoadedUserIds: Set<string>;
+  openingSyncTimeoutAt: number | null;
+  openingLoadedUserIds: Set<string>;
   firstCorrectByUser: Record<string, number>;
   seed: number;
   rounds: RuntimeRound[];
@@ -174,8 +187,13 @@ type SnapshotRoom = {
   settings: {
     answerTimerSec: number;
     revealTimerSec: number;
+    gameMode: MultiplayerGameMode;
     quickFrameMode: boolean;
     quickFrameDurationMs: number;
+    withVideo: boolean;
+    videoSound: boolean;
+    clipStartMode: "from_start" | "random";
+    clipDurationSec: number;
     questionLimit: number;
     maxPlayers: number;
     selectedAnimeIds: string[];
@@ -190,6 +208,7 @@ type SnapshotRoom = {
     revealUntilAt: number | null;
     frameShowAt: number | null;
     frameHideAt: number | null;
+    gameMode: MultiplayerGameMode;
     quickFrameMode: boolean;
     quickFrameDurationMs: number;
     responses: Record<string, MultiplayerSnapshotAnswer>;
@@ -244,6 +263,11 @@ type FrameFileEntry = {
   mimeType: string;
 };
 
+type OpeningMediaEntry = {
+  audio: FrameFileEntry | null;
+  video: FrameFileEntry | null;
+};
+
 const runtimeGames = new Map<string, RuntimeGame>();
 const onlineSockets = new Map<string, Set<string>>();
 const socketCleanupLocks = new Set<string>();
@@ -255,11 +279,15 @@ const lobbyResetRequests = new Map<
 
 let io: SocketIOServer<never, never, never, SocketData>;
 let dataset: Dataset;
+let openingDataset: OpeningDataset;
 let datasetAnimeSet = new Set<string>();
 let datasetAnimeIds: string[] = [];
+let openingAnimeSet = new Set<string>();
+let openingAnimeIds: string[] = [];
 let safeQuestionsByIndex: Array<SafePublicQuestion | null> = [];
 let publicDatasetQuestions: SafePublicQuestion[] = [];
 let frameFilesByQuestionId = new Map<string, FrameFileEntry>();
+let openingMediaByQuestionId = new Map<string, OpeningMediaEntry>();
 
 let tickLocked = false;
 let lastInactivitySweepAt = 0;
@@ -274,8 +302,14 @@ const CUSTOM_AVATAR_MAX_DATA_URL_LENGTH =
 const CUSTOM_AVATAR_TOO_LARGE_ERROR = `Размер аватара превышает ${CUSTOM_AVATAR_LIMIT_KB} KB. Выберите файл поменьше.`;
 const CUSTOM_AVATAR_INVALID_ERROR = "Некорректный формат файла аватара.";
 const FRAME_FILES_ROOT = resolve(process.cwd(), "public", "frames");
+const OPENING_FILES_ROOT = resolve(process.cwd(), "public", "openings");
 const FRAME_SYNC_FALLBACK_TIMEOUT_MS = 2500;
-const FRAME_SYNC_SCHEDULE_LEAD_MS = 120;
+const FRAME_SYNC_SCHEDULE_LEAD_MS = 350;
+const OPENING_SYNC_FALLBACK_TIMEOUT_MS = 4500;
+const OPENING_SYNC_SCHEDULE_LEAD_MS = 250;
+const OPENING_CLIP_DURATION_DEFAULT_SEC = 5;
+const OPENING_CLIP_DURATION_MIN_SEC = 1;
+const OPENING_CLIP_DURATION_MAX_SEC = 60;
 
 function ok<T>(value: T): ActionResult<T> {
   return { ok: true, value };
@@ -303,6 +337,19 @@ function detectFrameMimeType(filePath: string): string {
   return "application/octet-stream";
 }
 
+function detectOpeningMediaMimeType(filePath: string): string {
+  const ext = extname(filePath).toLowerCase();
+  if (ext === ".mp3") return "audio/mpeg";
+  if (ext === ".m4a") return "audio/mp4";
+  if (ext === ".ogg" || ext === ".oga") return "audio/ogg";
+  if (ext === ".wav") return "audio/wav";
+  if (ext === ".flac") return "audio/flac";
+  if (ext === ".webm") return "video/webm";
+  if (ext === ".mp4") return "video/mp4";
+  if (ext === ".mkv") return "video/x-matroska";
+  return "application/octet-stream";
+}
+
 function resolveFrameAbsolutePath(sourceFramePath: string): string | null {
   const absolutePath = resolve(FRAME_FILES_ROOT, sourceFramePath);
   const relativePath = relative(FRAME_FILES_ROOT, absolutePath);
@@ -310,6 +357,59 @@ function resolveFrameAbsolutePath(sourceFramePath: string): string | null {
     return null;
   }
   return absolutePath;
+}
+
+function resolveOpeningMediaAbsolutePath(sourcePath: string): string | null {
+  const raw = sourcePath.trim();
+  if (!raw) return null;
+
+  const cleanPath = raw.split("?")[0]?.split("#")[0] ?? "";
+  if (!cleanPath || cleanPath.includes("\0") || cleanPath.includes("\\")) {
+    return null;
+  }
+
+  let decodedPath = cleanPath;
+  try {
+    decodedPath = decodeURIComponent(cleanPath);
+  } catch {
+    return null;
+  }
+
+  let relativePath = decodedPath.replace(/^\/+/, "");
+  if (relativePath.startsWith("openings/")) {
+    relativePath = relativePath.slice("openings/".length);
+  }
+  if (
+    !relativePath.startsWith("audio/") &&
+    !relativePath.startsWith("videos/")
+  ) {
+    return null;
+  }
+
+  const segments = relativePath.split("/").filter(Boolean);
+  if (segments.length < 2) return null;
+  if (segments.some((segment) => segment === "." || segment === "..")) {
+    return null;
+  }
+
+  const normalizedPath = segments.join("/");
+  const absolutePath = resolve(OPENING_FILES_ROOT, normalizedPath);
+  const relativeToRoot = relative(OPENING_FILES_ROOT, absolutePath);
+  if (
+    !relativeToRoot ||
+    relativeToRoot.startsWith("..") ||
+    isAbsolute(relativeToRoot)
+  ) {
+    return null;
+  }
+  return absolutePath;
+}
+
+function buildSafeOpeningMediaUrl(
+  questionId: string,
+  mediaType: "audio" | "video"
+): string {
+  return `/api/opening-media/${mediaType}/${encodeURIComponent(questionId)}`;
 }
 
 function rebuildSafeQuestionAccessState(): void {
@@ -352,6 +452,43 @@ function rebuildSafeQuestionAccessState(): void {
   safeQuestionsByIndex = byIndex;
   publicDatasetQuestions = publicQuestions;
   frameFilesByQuestionId = frameFiles;
+}
+
+function rebuildSafeOpeningMediaAccessState(): void {
+  const mediaByQuestionId = new Map<string, OpeningMediaEntry>();
+
+  for (let index = 0; index < openingDataset.questions.length; index += 1) {
+    const question = openingDataset.questions[index];
+    if (!question) continue;
+    const sourceQuestionId = typeof question.id === "string" ? question.id.trim() : "";
+    if (!sourceQuestionId) continue;
+    const safeQuestionId = buildSafeQuestionId(index, sourceQuestionId);
+
+    const audioPath = resolveOpeningMediaAbsolutePath(
+      typeof question.audio === "string" ? question.audio : ""
+    );
+    const videoPath = resolveOpeningMediaAbsolutePath(
+      typeof question.video === "string" ? question.video : ""
+    );
+
+    const audio = audioPath
+      ? {
+          absolutePath: audioPath,
+          mimeType: detectOpeningMediaMimeType(audioPath),
+        }
+      : null;
+    const video = videoPath
+      ? {
+          absolutePath: videoPath,
+          mimeType: detectOpeningMediaMimeType(videoPath),
+        }
+      : null;
+
+    if (!audio && !video) continue;
+    mediaByQuestionId.set(safeQuestionId, { audio, video });
+  }
+
+  openingMediaByQuestionId = mediaByQuestionId;
 }
 
 function markRoomActivity(roomId: string, now = Date.now()): void {
@@ -566,38 +703,90 @@ function clampQuickFrameDurationMs(
   );
 }
 
-function normalizeSelectedAnimeIds(value: unknown, allowEmpty = false): string[] {
+function clampOpeningClipDurationSec(
+  value: unknown,
+  fallback = OPENING_CLIP_DURATION_DEFAULT_SEC
+): number {
+  const parsed = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(parsed)) return fallback;
+  const rounded = Math.round(parsed);
+  return Math.max(
+    OPENING_CLIP_DURATION_MIN_SEC,
+    Math.min(OPENING_CLIP_DURATION_MAX_SEC, rounded)
+  );
+}
+
+function normalizeOpeningClipStartMode(
+  value: unknown,
+  fallback: "from_start" | "random" = "from_start"
+): "from_start" | "random" {
+  if (value === "random") return "random";
+  if (value === "from_start") return "from_start";
+  return fallback;
+}
+
+function animeIdsByMode(mode: MultiplayerGameMode): string[] {
+  return mode === "opening" ? openingAnimeIds : datasetAnimeIds;
+}
+
+function animeSetByMode(mode: MultiplayerGameMode): Set<string> {
+  return mode === "opening" ? openingAnimeSet : datasetAnimeSet;
+}
+
+function normalizeGameMode(value: unknown, fallback: MultiplayerGameMode = "frame"): MultiplayerGameMode {
+  if (value === "opening") return "opening";
+  if (value === "frame") return "frame";
+  return fallback;
+}
+
+function normalizeSelectedAnimeIds(
+  value: unknown,
+  mode: MultiplayerGameMode,
+  allowEmpty = false
+): string[] {
+  const fallbackAnimeIds = animeIdsByMode(mode);
+  const allowedAnimeSet = animeSetByMode(mode);
   if (!Array.isArray(value)) {
-    return datasetAnimeIds.slice();
+    return fallbackAnimeIds.slice();
   }
 
   const seen = new Set<string>();
   for (const item of value) {
     if (typeof item !== "string") continue;
     const id = item.trim();
-    if (!id || !datasetAnimeSet.has(id)) continue;
+    if (!id || !allowedAnimeSet.has(id)) continue;
     seen.add(id);
   }
   if (seen.size === 0) {
     if (allowEmpty) {
       return [];
     }
-    return datasetAnimeIds.slice();
+    return fallbackAnimeIds.slice();
   }
   return Array.from(seen);
 }
 
 type RoomGameplaySettings = {
+  gameMode: MultiplayerGameMode;
   selectedAnimeIds: string[];
   quickFrameMode: boolean;
   quickFrameDurationMs: number;
+  withVideo: boolean;
+  videoSound: boolean;
+  clipStartMode: "from_start" | "random";
+  clipDurationSec: number;
 };
 
 function parseRoomGameplaySettings(raw: string): RoomGameplaySettings {
   const fallback: RoomGameplaySettings = {
+    gameMode: "frame",
     selectedAnimeIds: datasetAnimeIds.slice(),
     quickFrameMode: false,
     quickFrameDurationMs: QUICK_FRAME_DEFAULT_DURATION_MS,
+    withVideo: false,
+    videoSound: true,
+    clipStartMode: "from_start",
+    clipDurationSec: OPENING_CLIP_DURATION_DEFAULT_SEC,
   };
 
   try {
@@ -605,7 +794,7 @@ function parseRoomGameplaySettings(raw: string): RoomGameplaySettings {
     if (Array.isArray(parsed)) {
       return {
         ...fallback,
-        selectedAnimeIds: normalizeSelectedAnimeIds(parsed, true),
+        selectedAnimeIds: normalizeSelectedAnimeIds(parsed, fallback.gameMode, true),
       };
     }
     if (typeof parsed !== "object" || parsed === null) {
@@ -613,12 +802,25 @@ function parseRoomGameplaySettings(raw: string): RoomGameplaySettings {
     }
 
     const payload = parsed as Record<string, unknown>;
+    const gameMode = normalizeGameMode(payload.gameMode, fallback.gameMode);
     return {
-      selectedAnimeIds: normalizeSelectedAnimeIds(payload.selectedAnimeIds, true),
+      gameMode,
+      selectedAnimeIds: normalizeSelectedAnimeIds(payload.selectedAnimeIds, gameMode, true),
       quickFrameMode: Boolean(payload.quickFrameMode),
       quickFrameDurationMs: clampQuickFrameDurationMs(
         payload.quickFrameDurationMs,
         fallback.quickFrameDurationMs
+      ),
+      withVideo: Boolean(payload.withVideo),
+      videoSound:
+        typeof payload.videoSound === "boolean" ? payload.videoSound : fallback.videoSound,
+      clipStartMode: normalizeOpeningClipStartMode(
+        payload.clipStartMode,
+        fallback.clipStartMode
+      ),
+      clipDurationSec: clampOpeningClipDurationSec(
+        payload.clipDurationSec,
+        fallback.clipDurationSec
       ),
     };
   } catch {
@@ -628,9 +830,14 @@ function parseRoomGameplaySettings(raw: string): RoomGameplaySettings {
 
 function serializeRoomGameplaySettings(settings: RoomGameplaySettings): string {
   return JSON.stringify({
+    gameMode: settings.gameMode,
     selectedAnimeIds: settings.selectedAnimeIds,
     quickFrameMode: settings.quickFrameMode,
     quickFrameDurationMs: settings.quickFrameDurationMs,
+    withVideo: settings.withVideo,
+    videoSound: settings.videoSound,
+    clipStartMode: settings.clipStartMode,
+    clipDurationSec: settings.clipDurationSec,
   });
 }
 
@@ -638,9 +845,24 @@ function initRuntimeQuickFrameWindow(runtime: RuntimeGame, now: number): void {
   runtime.frameLoadedUserIds.clear();
   runtime.frameShowAt = null;
   runtime.frameHideAt = null;
-  runtime.frameSyncTimeoutAt = runtime.quickFrameMode
+  runtime.frameSyncTimeoutAt = runtime.gameMode === "frame" && runtime.quickFrameMode
     ? now + FRAME_SYNC_FALLBACK_TIMEOUT_MS
     : null;
+}
+
+function initRuntimeOpeningSyncWindow(runtime: RuntimeGame, now: number): void {
+  runtime.openingLoadedUserIds.clear();
+  runtime.openingSyncTimeoutAt =
+    runtime.gameMode === "opening" ? now + OPENING_SYNC_FALLBACK_TIMEOUT_MS : null;
+  const round = runtime.rounds[runtime.currentRound];
+  if (round) {
+    round.mediaStartAt = null;
+  }
+}
+
+function initRuntimeRoundSyncWindow(runtime: RuntimeGame, now: number): void {
+  initRuntimeQuickFrameWindow(runtime, now);
+  initRuntimeOpeningSyncWindow(runtime, now);
 }
 
 function generateInviteCode(): string {
@@ -734,6 +956,7 @@ function roomSnapshot(
           revealUntilAt: runtime.revealUntilAt,
           frameShowAt: runtime.frameShowAt,
           frameHideAt: runtime.frameHideAt,
+          gameMode: runtime.gameMode,
           quickFrameMode: runtime.quickFrameMode,
           quickFrameDurationMs: runtime.quickFrameDurationMs,
           responses: sanitizeMultiplayerAnswersForClient({
@@ -784,8 +1007,13 @@ function roomSnapshot(
     settings: {
       answerTimerSec: room.answerTimerSec,
       revealTimerSec: room.revealTimerSec,
+      gameMode: roomSettings.gameMode,
       quickFrameMode: roomSettings.quickFrameMode,
       quickFrameDurationMs: roomSettings.quickFrameDurationMs,
+      withVideo: roomSettings.withVideo,
+      videoSound: roomSettings.videoSound,
+      clipStartMode: roomSettings.clipStartMode,
+      clipDurationSec: roomSettings.clipDurationSec,
       questionLimit: room.roundCount,
       maxPlayers: ROOM_MAX_PLAYERS,
       selectedAnimeIds: roomSettings.selectedAnimeIds,
@@ -904,17 +1132,22 @@ function refreshRuntimeFromRoom(room: RoomWithRelations): void {
   if (!runtime) return;
   const roomSettings = parseRoomGameplaySettings(room.selectedAnimeIds);
 
+  runtime.gameMode = roomSettings.gameMode;
   runtime.ownerUserId = room.ownerId;
   runtime.playerIds = room.memberships.map((member) => member.userId);
   runtime.answerTimerSec = room.answerTimerSec;
   runtime.revealTimerSec = room.revealTimerSec;
-  runtime.quickFrameMode = roomSettings.quickFrameMode;
+  runtime.quickFrameMode =
+    roomSettings.gameMode === "frame" && roomSettings.quickFrameMode;
   runtime.quickFrameDurationMs = roomSettings.quickFrameDurationMs;
   if (!runtime.firstCorrectByUser) {
     runtime.firstCorrectByUser = {};
   }
   if (!runtime.frameLoadedUserIds) {
     runtime.frameLoadedUserIds = new Set();
+  }
+  if (!runtime.openingLoadedUserIds) {
+    runtime.openingLoadedUserIds = new Set();
   }
 
   const playerSet = new Set(runtime.playerIds);
@@ -944,11 +1177,21 @@ function refreshRuntimeFromRoom(room: RoomWithRelations): void {
       runtime.frameLoadedUserIds.delete(loadedUserId);
     }
   }
-  if (!runtime.quickFrameMode) {
+  for (const loadedUserId of Array.from(runtime.openingLoadedUserIds)) {
+    if (!playerSet.has(loadedUserId)) {
+      runtime.openingLoadedUserIds.delete(loadedUserId);
+    }
+  }
+
+  if (runtime.gameMode !== "frame" || !runtime.quickFrameMode) {
     runtime.frameLoadedUserIds.clear();
     runtime.frameShowAt = null;
     runtime.frameHideAt = null;
     runtime.frameSyncTimeoutAt = null;
+  }
+  if (runtime.gameMode !== "opening") {
+    runtime.openingLoadedUserIds.clear();
+    runtime.openingSyncTimeoutAt = null;
   }
 }
 
@@ -1099,12 +1342,28 @@ function clearAuthCookie(reply: FastifyReply): void {
 }
 
 function optionAnimeIdsForRoom(room: RoomWithRelations): string[] {
-  return parseRoomGameplaySettings(room.selectedAnimeIds).selectedAnimeIds;
+  const settings = parseRoomGameplaySettings(room.selectedAnimeIds);
+  return settings.selectedAnimeIds;
 }
 
-function questionIndicesForRoom(room: RoomWithRelations): number[] {
-  const selectedSet = new Set(optionAnimeIdsForRoom(room));
+function questionIndicesForRoom(
+  room: RoomWithRelations,
+  roomSettings: RoomGameplaySettings
+): number[] {
+  const selectedSet = new Set(roomSettings.selectedAnimeIds);
   const indices: number[] = [];
+
+  if (roomSettings.gameMode === "opening") {
+    for (let index = 0; index < openingDataset.questions.length; index += 1) {
+      const question = openingDataset.questions[index];
+      if (!question) continue;
+      if (selectedSet.has(question.correctAnimeId)) {
+        indices.push(index);
+      }
+    }
+    return indices;
+  }
+
   for (let index = 0; index < dataset.questions.length; index += 1) {
     const question = dataset.questions[index];
     if (!question) continue;
@@ -1117,16 +1376,20 @@ function questionIndicesForRoom(room: RoomWithRelations): number[] {
 
 function createRoomRounds(
   room: RoomWithRelations,
-  questionIndices: number[]
+  questionIndices: number[],
+  roomSettings: RoomGameplaySettings
 ): RuntimeRound[] {
   if (questionIndices.length === 0) return [];
 
-  const selectedAnimeIds = optionAnimeIdsForRoom(room);
+  const selectedAnimeIds = roomSettings.selectedAnimeIds;
   const roundCount = Math.min(room.roundCount, questionIndices.length);
   const seed = makeSeed();
   const deck = makeDeck(questionIndices.length, seed, {
     getKey: (deckIndex) => {
       const questionIndex = questionIndices[deckIndex];
+      if (roomSettings.gameMode === "opening") {
+        return openingDataset.questions[questionIndex]?.correctAnimeId ?? "";
+      }
       return dataset.questions[questionIndex]?.correctAnimeId ?? "";
     },
   });
@@ -1137,11 +1400,67 @@ function createRoomRounds(
   for (let position = 0; position < roundCount; position += 1) {
     const deckValue = deck[position];
     const questionIndex = questionIndices[deckValue];
+    const randomIndex = createSeededRandomIndex((seed + position + 1) >>> 0);
+
+    if (roomSettings.gameMode === "opening") {
+      const question = openingDataset.questions[questionIndex];
+      if (!question) continue;
+      const sourceQuestionId = typeof question.id === "string" ? question.id.trim() : "";
+      if (!sourceQuestionId) continue;
+      const safeQuestionId = buildSafeQuestionId(questionIndex, sourceQuestionId);
+      const mediaEntry = openingMediaByQuestionId.get(safeQuestionId);
+      const safeAudioUrl = mediaEntry?.audio
+        ? buildSafeOpeningMediaUrl(safeQuestionId, "audio")
+        : "";
+      const safeVideoUrl = mediaEntry?.video
+        ? buildSafeOpeningMediaUrl(safeQuestionId, "video")
+        : "";
+      const options = pickOptions(question.correctAnimeId, selectedAnimeIds, {
+        randomIndex,
+        previousCorrectIndex,
+      });
+      previousCorrectIndex = options.indexOf(question.correctAnimeId);
+      const useVideo = roomSettings.withVideo && safeVideoUrl.length > 0;
+      const questionVideo = useVideo ? safeVideoUrl : "";
+      const questionAudio = useVideo
+        ? roomSettings.videoSound
+          ? safeAudioUrl || safeVideoUrl
+          : ""
+        : safeAudioUrl || safeVideoUrl;
+      const clipDurationSec = clampOpeningClipDurationSec(
+        roomSettings.clipDurationSec,
+        OPENING_CLIP_DURATION_DEFAULT_SEC
+      );
+      const questionDurationSec =
+        typeof question.durationSec === "number" && Number.isFinite(question.durationSec)
+          ? question.durationSec
+          : 0;
+      const maxStartSec = Math.max(0, questionDurationSec - clipDurationSec);
+      const randomUnit = randomIndex(1_000_000) / 1_000_000;
+      const clipStartSec =
+        roomSettings.clipStartMode === "random" && maxStartSec > 0
+          ? randomUnit * maxStartSec
+          : 0;
+      if (!questionAudio && !questionVideo) continue;
+      rounds.push({
+        questionIndex,
+        questionId: safeQuestionId,
+        questionImage: "",
+        questionAudio,
+        questionVideo,
+        mediaStartAt: null,
+        mediaClipStartSec: clipStartSec,
+        mediaClipDurationSec: clipDurationSec,
+        correctAnimeId: question.correctAnimeId,
+        optionAnimeIds: options,
+      });
+      continue;
+    }
+
     const question = dataset.questions[questionIndex];
     const safeQuestion = safeQuestionsByIndex[questionIndex];
     if (!question || !safeQuestion) continue;
 
-    const randomIndex = createSeededRandomIndex((seed + position + 1) >>> 0);
     const options = pickOptions(question.correctAnimeId, selectedAnimeIds, {
       randomIndex,
       previousCorrectIndex,
@@ -1152,6 +1471,11 @@ function createRoomRounds(
       questionIndex,
       questionId: safeQuestion.id,
       questionImage: safeQuestion.image,
+      questionAudio: "",
+      questionVideo: "",
+      mediaStartAt: null,
+      mediaClipStartSec: 0,
+      mediaClipDurationSec: 0,
       correctAnimeId: question.correctAnimeId,
       optionAnimeIds: options,
     });
@@ -1198,6 +1522,8 @@ function moveRuntimeToReveal(runtime: RuntimeGame, now: number): void {
   runtime.frameHideAt = null;
   runtime.frameSyncTimeoutAt = null;
   runtime.frameLoadedUserIds.clear();
+  runtime.openingSyncTimeoutAt = null;
+  runtime.openingLoadedUserIds.clear();
 }
 
 function moveRuntimeToNextRoundOrFinish(runtime: RuntimeGame, now: number): void {
@@ -1211,6 +1537,8 @@ function moveRuntimeToNextRoundOrFinish(runtime: RuntimeGame, now: number): void
     runtime.frameHideAt = null;
     runtime.frameSyncTimeoutAt = null;
     runtime.frameLoadedUserIds.clear();
+    runtime.openingSyncTimeoutAt = null;
+    runtime.openingLoadedUserIds.clear();
     return;
   }
 
@@ -1221,7 +1549,7 @@ function moveRuntimeToNextRoundOrFinish(runtime: RuntimeGame, now: number): void
   runtime.revealUntilAt = null;
   runtime.responses = {};
   runtime.revealResponses = {};
-  initRuntimeQuickFrameWindow(runtime, now);
+  initRuntimeRoundSyncWindow(runtime, now);
 }
 
 function activeAnsweredCount(runtime: RuntimeGame): number {
@@ -1234,24 +1562,52 @@ function activeAnsweredCount(runtime: RuntimeGame): number {
 }
 
 function tryActivateQuickFrameWindow(runtime: RuntimeGame, now: number): boolean {
-  if (
-    !shouldActivateQuickFrameWindow({
-      enabled: runtime.quickFrameMode,
-      phase: runtime.phase,
-      isPaused: runtime.isPaused,
-      frameShowAt: runtime.frameShowAt,
-      frameHideAt: runtime.frameHideAt,
-      frameSyncTimeoutAt: runtime.frameSyncTimeoutAt,
-      now,
-    })
-  ) {
-    return false;
-  }
+  if (runtime.gameMode !== "frame") return false;
+  const timeoutReached = shouldActivateQuickFrameWindow({
+    enabled: runtime.quickFrameMode,
+    phase: runtime.phase,
+    isPaused: runtime.isPaused,
+    frameShowAt: runtime.frameShowAt,
+    frameHideAt: runtime.frameHideAt,
+    frameSyncTimeoutAt: runtime.frameSyncTimeoutAt,
+    now,
+  });
+  const allPlayersLoaded =
+    runtime.quickFrameMode &&
+    runtime.phase === "answering" &&
+    !runtime.isPaused &&
+    runtime.frameShowAt === null &&
+    runtime.frameHideAt === null &&
+    runtime.playerIds.length > 0 &&
+    runtime.playerIds.every((userId) => runtime.frameLoadedUserIds.has(userId));
+  if (!timeoutReached && !allPlayersLoaded) return false;
 
   const showAt = now + FRAME_SYNC_SCHEDULE_LEAD_MS;
   runtime.frameShowAt = showAt;
   runtime.frameHideAt = showAt + runtime.quickFrameDurationMs;
   runtime.frameSyncTimeoutAt = null;
+  return true;
+}
+
+function tryActivateOpeningMedia(runtime: RuntimeGame, now: number): boolean {
+  if (runtime.gameMode !== "opening") return false;
+  if (runtime.phase !== "answering") return false;
+  if (runtime.isPaused) return false;
+
+  const round = runtime.rounds[runtime.currentRound];
+  if (!round) return false;
+  if (round.mediaStartAt !== null) return false;
+
+  const playerCount = runtime.playerIds.length;
+  const allLoaded =
+    playerCount > 0 &&
+    runtime.playerIds.every((userId) => runtime.openingLoadedUserIds.has(userId));
+  const timeoutReached =
+    runtime.openingSyncTimeoutAt !== null && now >= runtime.openingSyncTimeoutAt;
+  if (!allLoaded && !timeoutReached) return false;
+
+  round.mediaStartAt = now + OPENING_SYNC_SCHEDULE_LEAD_MS;
+  runtime.openingSyncTimeoutAt = null;
   return true;
 }
 
@@ -1423,6 +1779,7 @@ async function handleUserFrameLoaded(
 
   const runtime = runtimeGames.get(roomId);
   if (!runtime) return;
+  if (runtime.gameMode !== "frame") return;
   if (!runtime.quickFrameMode) return;
   if (runtime.phase !== "answering" || runtime.isPaused) return;
 
@@ -1434,6 +1791,39 @@ async function handleUserFrameLoaded(
   markRoomActivity(roomId);
 
   const changed = tryActivateQuickFrameWindow(runtime, Date.now());
+  if (!changed) return;
+
+  await emitRoomSync(roomId);
+}
+
+async function handleUserOpeningLoaded(
+  userId: string,
+  payload: unknown
+): Promise<void> {
+  if (typeof payload !== "object" || payload === null) return;
+  const body = payload as Record<string, unknown>;
+  const roomId = typeof body.roomId === "string" ? body.roomId.trim() : "";
+  const questionId = typeof body.questionId === "string" ? body.questionId.trim() : "";
+  if (!roomId || !questionId) return;
+
+  const room = await findRoomById(roomId);
+  if (!room) return;
+  if (!room.memberships.some((member) => member.userId === userId)) return;
+  if (room.status !== RoomStatus.PLAYING) return;
+
+  const runtime = runtimeGames.get(roomId);
+  if (!runtime) return;
+  if (runtime.gameMode !== "opening") return;
+  if (runtime.phase !== "answering" || runtime.isPaused) return;
+
+  const round = runtime.rounds[runtime.currentRound];
+  if (!round || round.questionId !== questionId) return;
+  if (round.mediaStartAt !== null) return;
+
+  runtime.openingLoadedUserIds.add(userId);
+  markRoomActivity(roomId);
+
+  const changed = tryActivateOpeningMedia(runtime, Date.now());
   if (!changed) return;
 
   await emitRoomSync(roomId);
@@ -1806,8 +2196,9 @@ async function tickRoomRuntimes(): Promise<void> {
       }
 
       const quickFrameChanged = tryActivateQuickFrameWindow(runtime, now);
+      const openingMediaChanged = tryActivateOpeningMedia(runtime, now);
       const changed = await applyRuntimeProgress(roomId, runtime, now);
-      if (!changed && !quickFrameChanged) continue;
+      if (!changed && !quickFrameChanged && !openingMediaChanged) continue;
 
       if (runtime.phase === "finished") {
         await prisma.room.update({
@@ -1963,10 +2354,16 @@ function tokenFromSocket(socket: Socket<never, never, never, SocketData>): strin
 }
 
 async function bootstrap(): Promise<void> {
-  dataset = await loadDataset();
+  [dataset, openingDataset] = await Promise.all([
+    loadDataset(),
+    loadOpeningDataset(),
+  ]);
   rebuildSafeQuestionAccessState();
+  rebuildSafeOpeningMediaAccessState();
   datasetAnimeIds = dataset.anime.map((item) => item.id);
   datasetAnimeSet = new Set(datasetAnimeIds);
+  openingAnimeIds = openingDataset.anime.map((item) => item.id);
+  openingAnimeSet = new Set(openingAnimeIds);
   await hydrateRoomActivityMap();
 
   const app = Fastify({
@@ -2029,6 +2426,11 @@ async function bootstrap(): Promise<void> {
 
     socket.on("multiplayer:frame-loaded", (payload: unknown) => {
       void handleUserFrameLoaded(userId, payload).catch((error) => {
+        app.log.error(error);
+      });
+    });
+    socket.on("multiplayer:opening-loaded", (payload: unknown) => {
+      void handleUserOpeningLoaded(userId, payload).catch((error) => {
         app.log.error(error);
       });
     });
@@ -2218,6 +2620,42 @@ async function bootstrap(): Promise<void> {
       return reply.send();
     }
   });
+
+  app.get(
+    "/api/opening-media/:mediaType/:questionId",
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const params = request.params as {
+        mediaType?: string;
+        questionId?: string;
+      };
+      const mediaType =
+        typeof params.mediaType === "string" ? params.mediaType.trim().toLowerCase() : "";
+      const questionId =
+        typeof params.questionId === "string" ? params.questionId.trim() : "";
+      if (!questionId || (mediaType !== "audio" && mediaType !== "video")) {
+        reply.status(404);
+        return reply.send();
+      }
+
+      const mediaEntry = openingMediaByQuestionId.get(questionId);
+      const fileEntry =
+        mediaType === "audio" ? mediaEntry?.audio ?? null : mediaEntry?.video ?? null;
+      if (!fileEntry) {
+        reply.status(404);
+        return reply.send();
+      }
+
+      try {
+        const mediaBuffer = await readFile(fileEntry.absolutePath);
+        reply.header("cache-control", "public, max-age=31536000, immutable");
+        reply.type(fileEntry.mimeType);
+        return reply.send(mediaBuffer);
+      } catch {
+        reply.status(404);
+        return reply.send();
+      }
+    }
+  );
 
   app.get("/api/auth/rules", async () => ({
     authValidation: {
@@ -2574,9 +3012,32 @@ async function bootstrap(): Promise<void> {
       const answerTimerSec = clampTimerSec(body.answerTimerSec, 15);
       const revealTimerSec = clampTimerSec(body.revealTimerSec, 6);
       const questionLimit = clampQuestionLimit(body.questionLimit, 20);
-      const selectedAnimeIds = normalizeSelectedAnimeIds(body.selectedAnimeIds);
-      const quickFrameMode = Boolean(body.quickFrameMode);
-      const quickFrameDurationMs = clampQuickFrameDurationMs(body.quickFrameDurationMs);
+      const gameMode = normalizeGameMode(body.gameMode, "frame");
+      const selectedAnimeIds = normalizeSelectedAnimeIds(
+        body.selectedAnimeIds,
+        gameMode
+      );
+      const quickFrameMode =
+        gameMode === "frame" ? Boolean(body.quickFrameMode) : false;
+      const quickFrameDurationMs =
+        gameMode === "frame"
+          ? clampQuickFrameDurationMs(body.quickFrameDurationMs)
+          : QUICK_FRAME_DEFAULT_DURATION_MS;
+      const withVideo = gameMode === "opening" ? Boolean(body.withVideo) : false;
+      const videoSound =
+        gameMode === "opening"
+          ? typeof body.videoSound === "boolean"
+            ? body.videoSound
+            : true
+          : true;
+      const clipStartMode =
+        gameMode === "opening"
+          ? normalizeOpeningClipStartMode(body.clipStartMode, "from_start")
+          : "from_start";
+      const clipDurationSec =
+        gameMode === "opening"
+          ? clampOpeningClipDurationSec(body.clipDurationSec)
+          : OPENING_CLIP_DURATION_DEFAULT_SEC;
       const inviteCode = await generateUniqueInviteCode();
 
       const now = new Date();
@@ -2591,9 +3052,14 @@ async function bootstrap(): Promise<void> {
           revealTimerSec,
           roundCount: questionLimit,
           selectedAnimeIds: serializeRoomGameplaySettings({
+            gameMode,
             selectedAnimeIds,
             quickFrameMode,
             quickFrameDurationMs,
+            withVideo,
+            videoSound,
+            clipStartMode,
+            clipDurationSec,
           }),
           memberships: {
             create: {
@@ -2668,15 +3134,60 @@ async function bootstrap(): Promise<void> {
       const answerTimerSec = clampTimerSec(body.answerTimerSec, room.answerTimerSec);
       const revealTimerSec = clampTimerSec(body.revealTimerSec, room.revealTimerSec);
       const questionLimit = clampQuestionLimit(body.questionLimit, room.roundCount);
-      const selectedAnimeIds = normalizeSelectedAnimeIds(body.selectedAnimeIds, true);
+      const gameMode = normalizeGameMode(body.gameMode, roomSettings.gameMode);
+      const hasSelectedAnimeIds = Array.isArray(body.selectedAnimeIds);
+      let selectedAnimeIds: string[];
+      if (hasSelectedAnimeIds) {
+        selectedAnimeIds = normalizeSelectedAnimeIds(
+          body.selectedAnimeIds,
+          gameMode,
+          true
+        );
+      } else if (gameMode !== roomSettings.gameMode) {
+        selectedAnimeIds = animeIdsByMode(gameMode).slice();
+      } else {
+        selectedAnimeIds = normalizeSelectedAnimeIds(
+          roomSettings.selectedAnimeIds,
+          gameMode,
+          true
+        );
+      }
       const quickFrameMode =
-        typeof body.quickFrameMode === "boolean"
-          ? body.quickFrameMode
-          : roomSettings.quickFrameMode;
-      const quickFrameDurationMs = clampQuickFrameDurationMs(
-        body.quickFrameDurationMs,
-        roomSettings.quickFrameDurationMs
-      );
+        gameMode === "frame"
+          ? typeof body.quickFrameMode === "boolean"
+            ? body.quickFrameMode
+            : roomSettings.quickFrameMode
+          : false;
+      const quickFrameDurationMs =
+        gameMode === "frame"
+          ? clampQuickFrameDurationMs(
+              body.quickFrameDurationMs,
+              roomSettings.quickFrameDurationMs
+            )
+          : QUICK_FRAME_DEFAULT_DURATION_MS;
+      const withVideo =
+        gameMode === "opening"
+          ? typeof body.withVideo === "boolean"
+            ? body.withVideo
+            : roomSettings.withVideo
+          : false;
+      const videoSound =
+        gameMode === "opening"
+          ? typeof body.videoSound === "boolean"
+            ? body.videoSound
+            : roomSettings.videoSound
+          : true;
+      const clipStartMode =
+        gameMode === "opening"
+          ? normalizeOpeningClipStartMode(body.clipStartMode, roomSettings.clipStartMode)
+          : "from_start";
+      const clipDurationSec =
+        gameMode === "opening"
+          ? clampOpeningClipDurationSec(
+              body.clipDurationSec,
+              roomSettings.clipDurationSec
+            )
+          : OPENING_CLIP_DURATION_DEFAULT_SEC;
 
       const updated = await prisma.room.update({
         where: { id: room.id },
@@ -2685,9 +3196,14 @@ async function bootstrap(): Promise<void> {
           revealTimerSec,
           roundCount: questionLimit,
           selectedAnimeIds: serializeRoomGameplaySettings({
+            gameMode,
             selectedAnimeIds,
             quickFrameMode,
             quickFrameDurationMs,
+            withVideo,
+            videoSound,
+            clipStartMode,
+            clipDurationSec,
           }),
         },
         ...roomWithRelations,
@@ -3035,16 +3551,22 @@ async function bootstrap(): Promise<void> {
         return fail<SnapshotRoom>("Room has no players.");
       }
 
-      const questionIndices = questionIndicesForRoom(room);
+      const roomSettings = parseRoomGameplaySettings(room.selectedAnimeIds);
+      const questionIndices = questionIndicesForRoom(room, roomSettings);
       if (questionIndices.length === 0) {
         return fail<SnapshotRoom>("No questions for selected anime filters.");
       }
 
-      const rounds = createRoomRounds(room, questionIndices);
+      const rounds = createRoomRounds(room, questionIndices, roomSettings);
       if (rounds.length === 0) {
         return fail<SnapshotRoom>("Failed to generate rounds.");
       }
-      const roomSettings = parseRoomGameplaySettings(room.selectedAnimeIds);
+      const quickFrameMode =
+        roomSettings.gameMode === "frame" && roomSettings.quickFrameMode;
+      const quickFrameDurationMs =
+        roomSettings.gameMode === "frame"
+          ? roomSettings.quickFrameDurationMs
+          : QUICK_FRAME_DEFAULT_DURATION_MS;
 
       const now = Date.now();
       await prisma.roomMember.updateMany({
@@ -3078,12 +3600,15 @@ async function bootstrap(): Promise<void> {
         playerIds: room.memberships.map((member) => member.userId),
         answerTimerSec: room.answerTimerSec,
         revealTimerSec: room.revealTimerSec,
-        quickFrameMode: roomSettings.quickFrameMode,
-        quickFrameDurationMs: roomSettings.quickFrameDurationMs,
+        gameMode: roomSettings.gameMode,
+        quickFrameMode,
+        quickFrameDurationMs,
         frameSyncTimeoutAt: null,
         frameShowAt: null,
         frameHideAt: null,
         frameLoadedUserIds: new Set<string>(),
+        openingSyncTimeoutAt: null,
+        openingLoadedUserIds: new Set<string>(),
         firstCorrectByUser: Object.fromEntries(
           room.memberships.map((member) => [member.userId, 0])
         ),
@@ -3102,7 +3627,7 @@ async function bootstrap(): Promise<void> {
         pausedRemainingAnswerMs: null,
         pausedRemainingRevealMs: null,
       };
-      initRuntimeQuickFrameWindow(runtime, now);
+      initRuntimeRoundSyncWindow(runtime, now);
       runtimeGames.set(room.id, runtime);
       clearLobbyResetRequest(room.id);
       markRoomActivity(room.id, now);
@@ -3143,20 +3668,28 @@ async function bootstrap(): Promise<void> {
       if (runtime.isPaused) {
         return fail<SnapshotRoom>("Game is paused while waiting for owner reconnect.");
       }
+
+      const round = runtime.rounds[runtime.currentRound];
+      if (!round) {
+        return fail<SnapshotRoom>("Round not found.");
+      }
+
       const now = Date.now();
       if (
+        runtime.gameMode === "frame" &&
         runtime.quickFrameMode &&
         (runtime.frameShowAt === null || now < runtime.frameShowAt)
       ) {
         return fail<SnapshotRoom>("Frame is not visible yet.");
       }
+      if (
+        runtime.gameMode === "opening" &&
+        (round.mediaStartAt === null || now < round.mediaStartAt)
+      ) {
+        return fail<SnapshotRoom>("Frame is not visible yet.");
+      }
       if (runtime.responses[request.authUser!.id]) {
         return fail<SnapshotRoom>("Answer already submitted.");
-      }
-
-      const round = runtime.rounds[runtime.currentRound];
-      if (!round) {
-        return fail<SnapshotRoom>("Round not found.");
       }
       if (!round.optionAnimeIds.includes(animeId)) {
         return fail<SnapshotRoom>("Invalid answer option.");

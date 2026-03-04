@@ -2,6 +2,7 @@ import { io, type Socket } from "socket.io-client";
 import type { AuthUser } from "./auth";
 import { i18n, interpolate, localizeApiError } from "./i18n";
 import { PRESENCE_HEARTBEAT_INTERVAL_MS } from "./presence";
+import type { MultiplayerGameMode } from "./multiplayer-snapshot";
 
 export type MultiplayerPlayer = {
   userId: string;
@@ -28,6 +29,11 @@ export type MultiplayerRoundPlan = {
   questionIndex: number;
   questionId: string;
   questionImage: string;
+  questionAudio: string;
+  questionVideo: string;
+  mediaStartAt: number | null;
+  mediaClipStartSec: number;
+  mediaClipDurationSec: number;
   correctAnimeId?: string;
   optionAnimeIds: string[];
 };
@@ -42,6 +48,7 @@ export type MultiplayerGame = {
   revealUntilAt: number | null;
   frameShowAt: number | null;
   frameHideAt: number | null;
+  gameMode: MultiplayerGameMode;
   quickFrameMode: boolean;
   quickFrameDurationMs: number;
   responses: Record<string, MultiplayerAnswer>;
@@ -54,8 +61,13 @@ export type MultiplayerGame = {
 export type MultiplayerRoomSettings = {
   answerTimerSec: number;
   revealTimerSec: number;
+  gameMode: MultiplayerGameMode;
   quickFrameMode: boolean;
   quickFrameDurationMs: number;
+  withVideo: boolean;
+  videoSound: boolean;
+  clipStartMode: "from_start" | "random";
+  clipDurationSec: number;
   questionLimit: number;
   maxPlayers: number;
   selectedAnimeIds: string[];
@@ -357,10 +369,17 @@ export function listInvitedRooms(
 }
 
 export function buildInvitePath(room: MultiplayerRoom): string {
-  if (!room.invite) return "/multiplayer";
-  const query = new URLSearchParams({
-    invite: room.invite.code,
-  });
+  if (!room.invite) {
+    if (room.settings.gameMode === "opening") {
+      return "/multiplayer?mode=opening";
+    }
+    return "/multiplayer";
+  }
+  const query = new URLSearchParams();
+  if (room.settings.gameMode === "opening") {
+    query.set("mode", "opening");
+  }
+  query.set("invite", room.invite.code);
   return `/multiplayer?${query.toString()}`;
 }
 
@@ -400,16 +419,26 @@ export async function createRoom(input: {
   owner: AuthUser;
   answerTimerSec: number;
   revealTimerSec: number;
+  gameMode?: MultiplayerGameMode;
   quickFrameMode?: boolean;
   quickFrameDurationMs?: number;
+  withVideo?: boolean;
+  videoSound?: boolean;
+  clipStartMode?: "from_start" | "random";
+  clipDurationSec?: number;
   questionLimit?: number;
   selectedAnimeIds?: string[];
 }): Promise<ActionResult<MultiplayerRoom>> {
   return postAction<MultiplayerRoom>("/api/multiplayer/rooms/create", {
     answerTimerSec: input.answerTimerSec,
     revealTimerSec: input.revealTimerSec,
+    gameMode: input.gameMode,
     quickFrameMode: input.quickFrameMode,
     quickFrameDurationMs: input.quickFrameDurationMs,
+    withVideo: input.withVideo,
+    videoSound: input.videoSound,
+    clipStartMode: input.clipStartMode,
+    clipDurationSec: input.clipDurationSec,
     questionLimit: input.questionLimit,
     selectedAnimeIds: input.selectedAnimeIds,
   });
@@ -429,8 +458,13 @@ export async function updateRoomTimers(input: {
   ownerUserId: string;
   answerTimerSec: number;
   revealTimerSec: number;
+  gameMode?: MultiplayerGameMode;
   quickFrameMode: boolean;
   quickFrameDurationMs: number;
+  withVideo?: boolean;
+  videoSound?: boolean;
+  clipStartMode?: "from_start" | "random";
+  clipDurationSec?: number;
   questionLimit?: number;
   selectedAnimeIds?: string[];
 }): Promise<ActionResult<MultiplayerRoom>> {
@@ -438,8 +472,13 @@ export async function updateRoomTimers(input: {
     roomId: input.roomId,
     answerTimerSec: input.answerTimerSec,
     revealTimerSec: input.revealTimerSec,
+    gameMode: input.gameMode,
     quickFrameMode: input.quickFrameMode,
     quickFrameDurationMs: input.quickFrameDurationMs,
+    withVideo: input.withVideo,
+    videoSound: input.videoSound,
+    clipStartMode: input.clipStartMode,
+    clipDurationSec: input.clipDurationSec,
     questionLimit: input.questionLimit,
     selectedAnimeIds: input.selectedAnimeIds,
   });
@@ -451,6 +490,17 @@ export function reportMultiplayerFrameLoaded(input: {
 }): void {
   ensureSocket();
   socket?.emit("multiplayer:frame-loaded", {
+    roomId: input.roomId,
+    questionId: input.questionId,
+  });
+}
+
+export function reportMultiplayerOpeningLoaded(input: {
+  roomId: string;
+  questionId: string;
+}): void {
+  ensureSocket();
+  socket?.emit("multiplayer:opening-loaded", {
     roomId: input.roomId,
     questionId: input.questionId,
   });

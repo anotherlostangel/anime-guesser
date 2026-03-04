@@ -530,11 +530,6 @@ export default function Game({
                 {t.frameHidden}
               </div>
             )}
-            {frameStatus === "loading" && (
-              <div className="game__frame-loader" role="status">
-                {t.frameLoading}
-              </div>
-            )}
             {frameStatus === "error" && (
               <div className="game__frame-error" role="status">
                 <p>{frameError ?? t.frameLoadError}</p>
@@ -553,7 +548,7 @@ export default function Game({
                 onClick={() => setShowOptions(true)}
                 disabled={frameStatus !== "ready"}
               >
-                {frameStatus === "loading" ? t.frameLoading : t.revealOptions}
+                {t.revealOptions}
               </button>
             )}
 

@@ -35,6 +35,7 @@ import {
   parseInviteSearch,
   regenerateInviteLink,
   reportMultiplayerFrameLoaded,
+  reportMultiplayerOpeningLoaded,
   resetFinishedRoomToLobby,
   searchOnlinePlayers,
   startRoomGame,
@@ -47,10 +48,14 @@ import {
   type MultiplayerRoom,
   type MultiplayerState,
 } from "../lib/multiplayer";
+import { loadOpeningVolumePercent, saveOpeningVolumePercent } from "../lib/opening-storage";
+import type { MultiplayerGameMode } from "../lib/multiplayer-snapshot";
 
 type MultiplayerProps = {
   user: AuthUser;
-  anime: Anime[];
+  frameAnime: Anime[];
+  openingAnime: Anime[];
+  defaultMode?: MultiplayerGameMode;
   onBack: () => void;
   onLogout: () => void;
   onUserUpdated: (user: AuthUser) => void;
@@ -59,7 +64,8 @@ type MultiplayerProps = {
 const DEFAULT_ANSWER_TIMER = 15;
 const DEFAULT_REVEAL_TIMER = 6;
 const DEFAULT_QUESTION_LIMIT = 20;
-const MULTIPLAYER_TIMER_TICK_MS = 100;
+const MULTIPLAYER_TIMER_TICK_MS = 50;
+const MULTIPLAYER_QUICK_FRAME_HIDE_GRACE_MS = 120;
 const ONLINE_SEARCH_POLL_MS = 2000;
 
 function displayLogin(user: { login: string | null; nickname: string }): string {
@@ -70,9 +76,19 @@ function displayLogin(user: { login: string | null; nickname: string }): string 
   return i18n.multiplayer.loginFallback;
 }
 
+function parseModeFromSearch(search: string): MultiplayerGameMode | null {
+  const params = new URLSearchParams(search);
+  const value = params.get("mode")?.trim().toLowerCase();
+  if (value === "opening") return "opening";
+  if (value === "frame") return "frame";
+  return null;
+}
+
 export default function Multiplayer({
   user,
-  anime,
+  frameAnime,
+  openingAnime,
+  defaultMode = "frame",
   onBack,
   onLogout,
   onUserUpdated,
@@ -88,16 +104,23 @@ export default function Multiplayer({
   const [showJoinForm, setShowJoinForm] = useState(false);
   const [playerSearch, setPlayerSearch] = useState("");
   const [onlinePlayers, setOnlinePlayers] = useState<OnlinePlayer[]>([]);
+  const [selectedMode, setSelectedMode] = useState<MultiplayerGameMode>(() => {
+    if (typeof window !== "undefined") {
+      return parseModeFromSearch(window.location.search) ?? defaultMode;
+    }
+    return defaultMode;
+  });
 
   const inviteQueryHandledRef = useRef(false);
+  const myRoom = useMemo(() => findMyRoom(snapshot, user.id), [snapshot, user.id]);
+  const effectiveMode: MultiplayerGameMode = myRoom?.settings.gameMode ?? selectedMode;
+  const activeAnime = effectiveMode === "opening" ? openingAnime : frameAnime;
 
   const animeById = useMemo(() => {
     const map = new Map<string, Anime>();
-    anime.forEach((item) => map.set(item.id, item));
+    activeAnime.forEach((item) => map.set(item.id, item));
     return map;
-  }, [anime]);
-
-  const myRoom = useMemo(() => findMyRoom(snapshot, user.id), [snapshot, user.id]);
+  }, [activeAnime]);
   const feedbackScopeKey = useMemo(
     () => buildMultiplayerFeedbackScopeKey(myRoom),
     [
@@ -113,6 +136,14 @@ export default function Multiplayer({
   );
 
   useEffect(() => subscribeMultiplayerState(setSnapshot), []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (myRoom) return;
+    const modeFromSearch = parseModeFromSearch(window.location.search);
+    if (!modeFromSearch) return;
+    setSelectedMode(modeFromSearch);
+  }, [myRoom]);
 
   useEffect(() => {
     setFeedback((prev) => clearStaleMultiplayerFeedback(prev, feedbackScopeKey));
@@ -244,8 +275,13 @@ export default function Multiplayer({
         owner: user,
         answerTimerSec: DEFAULT_ANSWER_TIMER,
         revealTimerSec: DEFAULT_REVEAL_TIMER,
+        gameMode: selectedMode,
         quickFrameMode: false,
         quickFrameDurationMs: QUICK_FRAME_DEFAULT_DURATION_MS,
+        withVideo: false,
+        videoSound: true,
+        clipStartMode: "from_start",
+        clipDurationSec: 5,
         questionLimit: DEFAULT_QUESTION_LIMIT,
       })
     );
@@ -446,7 +482,11 @@ export default function Multiplayer({
     quickFrameMode: boolean,
     quickFrameDurationMs: number,
     questionLimit: number,
-    selectedAnimeIds: string[]
+    selectedAnimeIds: string[],
+    withVideo = room.settings.withVideo,
+    videoSound = room.settings.videoSound,
+    clipStartMode = room.settings.clipStartMode,
+    clipDurationSec = room.settings.clipDurationSec
   ) {
     void runAction(() =>
       updateRoomTimers({
@@ -454,8 +494,13 @@ export default function Multiplayer({
         ownerUserId: user.id,
         answerTimerSec,
         revealTimerSec,
+        gameMode: room.settings.gameMode,
         quickFrameMode,
         quickFrameDurationMs,
+        withVideo,
+        videoSound,
+        clipStartMode,
+        clipDurationSec,
         questionLimit,
         selectedAnimeIds,
       })
@@ -511,7 +556,6 @@ export default function Multiplayer({
       <section className="panel multiplayer">
         <div className="menu__badge">{t.badge}</div>
         <h1 className="title">{t.title}</h1>
-        <p className="subtitle">{t.subtitle}</p>
 
         {feedback && (
           <div
@@ -529,6 +573,22 @@ export default function Multiplayer({
           <>
             <div className="multiplayer__entry">
               <h2 className="multiplayer__title">{t.roomActionsTitle}</h2>
+              <div className="multiplayer__actions">
+                <button
+                  type="button"
+                  className={selectedMode === "frame" ? "chip chip--active" : "chip"}
+                  onClick={() => setSelectedMode("frame")}
+                >
+                  Кадры
+                </button>
+                <button
+                  type="button"
+                  className={selectedMode === "opening" ? "chip chip--active" : "chip"}
+                  onClick={() => setSelectedMode("opening")}
+                >
+                  Опенинги
+                </button>
+              </div>
               <div className="multiplayer__entry-actions">
                 <button
                   type="button"
@@ -626,7 +686,11 @@ export default function Multiplayer({
               quickFrameMode,
               quickFrameDurationMs,
               questionLimit,
-              selectedAnimeIds
+              selectedAnimeIds,
+              withVideo,
+              videoSound,
+              clipStartMode,
+              clipDurationSec
             ) =>
               handleRoomSettingsChange(
                 myRoom,
@@ -635,13 +699,17 @@ export default function Multiplayer({
                 quickFrameMode,
                 quickFrameDurationMs,
                 questionLimit,
-                selectedAnimeIds
+                selectedAnimeIds,
+                withVideo,
+                videoSound,
+                clipStartMode,
+                clipDurationSec
               )
             }
             knownProfiles={onlinePlayers}
             playerSearch={playerSearch}
             setPlayerSearch={setPlayerSearch}
-            allAnime={anime}
+            allAnime={activeAnime}
           />
         )}
 
@@ -684,7 +752,11 @@ type LobbyViewProps = {
     quickFrameMode: boolean,
     quickFrameDurationMs: number,
     questionLimit: number,
-    selectedAnimeIds: string[]
+    selectedAnimeIds: string[],
+    withVideo?: boolean,
+    videoSound?: boolean,
+    clipStartMode?: "from_start" | "random",
+    clipDurationSec?: number
   ) => void;
 };
 
@@ -723,9 +795,20 @@ function LobbyView({
     const value = `${displayLogin(profile)} ${profile.nickname}`.toLowerCase();
     return value.includes(search);
   });
+  const [animeFilter, setAnimeFilter] = useState("");
   const [invitePulseUserId, setInvitePulseUserId] = useState<string | null>(null);
   const [inviteConfirmedUserId, setInviteConfirmedUserId] = useState<string | null>(null);
   const inviteResetTimerRef = useRef<number | null>(null);
+  const visibleAnime = useMemo(() => {
+    const filter = animeFilter.trim().toLowerCase();
+    const sorted = allAnime
+      .slice()
+      .sort((left, right) =>
+        left.titleRu.localeCompare(right.titleRu, "ru", { sensitivity: "base" })
+      );
+    if (!filter) return sorted;
+    return sorted.filter((item) => item.titleRu.toLowerCase().includes(filter));
+  }, [allAnime, animeFilter]);
 
   useEffect(() => {
     return () => {
@@ -1014,75 +1097,239 @@ function LobbyView({
             </div>
           </div>
 
-          <div className="multiplayer__timer-item">
-            <label className="multiplayer__timer-label">
-              <span>{i18n.multiplayer.quickFrameModeLabel}</span>
-              <input
-                type="checkbox"
-                checked={room.settings.quickFrameMode}
-                onChange={(event) =>
-                  onSettingsChange(
-                    room.settings.answerTimerSec,
-                    room.settings.revealTimerSec,
-                    event.target.checked,
-                    room.settings.quickFrameDurationMs,
-                    room.settings.questionLimit,
-                    room.settings.selectedAnimeIds
-                  )
-                }
-                disabled={!isOwner}
-              />
-            </label>
-            <label className="multiplayer__timer-label">
-              <span>{i18n.multiplayer.quickFrameDurationLabel}</span>
-              <input
-                type="number"
-                min={QUICK_FRAME_MIN_DURATION_MS}
-                max={QUICK_FRAME_MAX_DURATION_MS}
-                step={10}
-                className="menu__input multiplayer__timer-input"
-                value={room.settings.quickFrameDurationMs}
-                onChange={(event) =>
-                  onSettingsChange(
-                    room.settings.answerTimerSec,
-                    room.settings.revealTimerSec,
-                    room.settings.quickFrameMode,
-                    clampNumberInput(
-                      event.target.value,
-                      QUICK_FRAME_MIN_DURATION_MS,
-                      QUICK_FRAME_MAX_DURATION_MS,
-                      room.settings.quickFrameDurationMs
-                    ),
-                    room.settings.questionLimit,
-                    room.settings.selectedAnimeIds
-                  )
-                }
-                disabled={!isOwner || !room.settings.quickFrameMode}
-              />
-            </label>
-            <div className="multiplayer__presets">
-              {[250, 350, 500].map((preset) => (
-                <button
-                  key={`quick-frame-${preset}`}
-                  type="button"
-                  className="chip"
-                  onClick={() =>
+          {room.settings.gameMode === "frame" && (
+            <div className="multiplayer__timer-item">
+              <label className="multiplayer__timer-label multiplayer__timer-label--inline">
+                <span>{i18n.multiplayer.quickFrameModeLabel}</span>
+                <input
+                  type="checkbox"
+                  checked={room.settings.quickFrameMode}
+                  onChange={(event) =>
+                    onSettingsChange(
+                      room.settings.answerTimerSec,
+                      room.settings.revealTimerSec,
+                      event.target.checked,
+                      room.settings.quickFrameDurationMs,
+                      room.settings.questionLimit,
+                      room.settings.selectedAnimeIds
+                    )
+                  }
+                  disabled={!isOwner}
+                />
+              </label>
+              <label className="multiplayer__timer-label">
+                <span>{i18n.multiplayer.quickFrameDurationLabel}</span>
+                <input
+                  type="number"
+                  min={QUICK_FRAME_MIN_DURATION_MS}
+                  max={QUICK_FRAME_MAX_DURATION_MS}
+                  step={10}
+                  className="menu__input multiplayer__timer-input"
+                  value={room.settings.quickFrameDurationMs}
+                  onChange={(event) =>
                     onSettingsChange(
                       room.settings.answerTimerSec,
                       room.settings.revealTimerSec,
                       room.settings.quickFrameMode,
-                      preset,
+                      clampNumberInput(
+                        event.target.value,
+                        QUICK_FRAME_MIN_DURATION_MS,
+                        QUICK_FRAME_MAX_DURATION_MS,
+                        room.settings.quickFrameDurationMs
+                      ),
                       room.settings.questionLimit,
                       room.settings.selectedAnimeIds
                     )
                   }
                   disabled={!isOwner || !room.settings.quickFrameMode}
-                >
-                  {`${preset}${i18n.multiplayer.quickFrameDurationSuffix}`}
-                </button>
-              ))}
+                />
+              </label>
+              <div className="multiplayer__presets">
+                {[250, 350, 500].map((preset) => (
+                  <button
+                    key={`quick-frame-${preset}`}
+                    type="button"
+                    className="chip"
+                    onClick={() =>
+                      onSettingsChange(
+                        room.settings.answerTimerSec,
+                        room.settings.revealTimerSec,
+                        room.settings.quickFrameMode,
+                        preset,
+                        room.settings.questionLimit,
+                        room.settings.selectedAnimeIds
+                      )
+                    }
+                    disabled={!isOwner || !room.settings.quickFrameMode}
+                  >
+                    {`${preset}${i18n.multiplayer.quickFrameDurationSuffix}`}
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
+          )}
+
+          {room.settings.gameMode === "opening" && (
+            <div className="multiplayer__timer-item">
+              <div className="menu__label">Режим фрагмента</div>
+              <label className="menu__title-item">
+                <input
+                  type="checkbox"
+                  checked={room.settings.withVideo}
+                  onChange={(event) =>
+                    onSettingsChange(
+                      room.settings.answerTimerSec,
+                      room.settings.revealTimerSec,
+                      room.settings.quickFrameMode,
+                      room.settings.quickFrameDurationMs,
+                      room.settings.questionLimit,
+                      room.settings.selectedAnimeIds,
+                      event.target.checked,
+                      room.settings.videoSound,
+                      room.settings.clipStartMode,
+                      room.settings.clipDurationSec
+                    )
+                  }
+                  disabled={!isOwner}
+                />
+                <span>С видео</span>
+              </label>
+              <label className="menu__title-item">
+                <input
+                  type="checkbox"
+                  checked={room.settings.videoSound}
+                  disabled={!isOwner || !room.settings.withVideo}
+                  onChange={(event) =>
+                    onSettingsChange(
+                      room.settings.answerTimerSec,
+                      room.settings.revealTimerSec,
+                      room.settings.quickFrameMode,
+                      room.settings.quickFrameDurationMs,
+                      room.settings.questionLimit,
+                      room.settings.selectedAnimeIds,
+                      room.settings.withVideo,
+                      event.target.checked,
+                      room.settings.clipStartMode,
+                      room.settings.clipDurationSec
+                    )
+                  }
+                />
+                <span>Звук видео</span>
+              </label>
+
+              <div className="multiplayer__presets">
+                <button
+                  type="button"
+                  className={
+                    room.settings.clipStartMode === "from_start"
+                      ? "chip chip--active"
+                      : "chip"
+                  }
+                  onClick={() =>
+                    onSettingsChange(
+                      room.settings.answerTimerSec,
+                      room.settings.revealTimerSec,
+                      room.settings.quickFrameMode,
+                      room.settings.quickFrameDurationMs,
+                      room.settings.questionLimit,
+                      room.settings.selectedAnimeIds,
+                      room.settings.withVideo,
+                      room.settings.videoSound,
+                      "from_start",
+                      room.settings.clipDurationSec
+                    )
+                  }
+                  disabled={!isOwner}
+                >
+                  Старт с начала
+                </button>
+                <button
+                  type="button"
+                  className={
+                    room.settings.clipStartMode === "random"
+                      ? "chip chip--active"
+                      : "chip"
+                  }
+                  onClick={() =>
+                    onSettingsChange(
+                      room.settings.answerTimerSec,
+                      room.settings.revealTimerSec,
+                      room.settings.quickFrameMode,
+                      room.settings.quickFrameDurationMs,
+                      room.settings.questionLimit,
+                      room.settings.selectedAnimeIds,
+                      room.settings.withVideo,
+                      room.settings.videoSound,
+                      "random",
+                      room.settings.clipDurationSec
+                    )
+                  }
+                  disabled={!isOwner}
+                >
+                  Случайный отрезок
+                </button>
+              </div>
+
+              <div className="multiplayer__presets">
+                {[3, 5, 10].map((preset) => (
+                  <button
+                    key={`opening-clip-${preset}`}
+                    type="button"
+                    className={
+                      room.settings.clipDurationSec === preset
+                        ? "chip chip--active"
+                        : "chip"
+                    }
+                    onClick={() =>
+                      onSettingsChange(
+                        room.settings.answerTimerSec,
+                        room.settings.revealTimerSec,
+                        room.settings.quickFrameMode,
+                        room.settings.quickFrameDurationMs,
+                        room.settings.questionLimit,
+                        room.settings.selectedAnimeIds,
+                        room.settings.withVideo,
+                        room.settings.videoSound,
+                        room.settings.clipStartMode,
+                        preset
+                      )
+                    }
+                    disabled={!isOwner}
+                  >
+                    {preset} сек
+                  </button>
+                ))}
+                <input
+                  type="number"
+                  min={1}
+                  max={60}
+                  step={1}
+                  className="menu__input multiplayer__timer-input"
+                  value={room.settings.clipDurationSec}
+                  onChange={(event) =>
+                    onSettingsChange(
+                      room.settings.answerTimerSec,
+                      room.settings.revealTimerSec,
+                      room.settings.quickFrameMode,
+                      room.settings.quickFrameDurationMs,
+                      room.settings.questionLimit,
+                      room.settings.selectedAnimeIds,
+                      room.settings.withVideo,
+                      room.settings.videoSound,
+                      room.settings.clipStartMode,
+                      clampNumberInput(
+                        event.target.value,
+                        1,
+                        60,
+                        room.settings.clipDurationSec
+                      )
+                    )
+                  }
+                  disabled={!isOwner}
+                />
+              </div>
+            </div>
+          )}
         </div>
         <div className="multiplayer__actions">
           {isOwner && (
@@ -1096,8 +1343,14 @@ function LobbyView({
             </>
           )}
         </div>
+        <input
+          className="menu__input menu__input--search"
+          placeholder={i18n.menu.searchPlaceholder}
+          value={animeFilter}
+          onChange={(event) => setAnimeFilter(event.target.value)}
+        />
         <div className="multiplayer__search-results">
-          {allAnime.slice(0, 80).map((item) => (
+          {visibleAnime.map((item) => (
             <label key={item.id} className="multiplayer__search-row">
               <span>{item.titleRu}</span>
               <input
@@ -1108,6 +1361,9 @@ function LobbyView({
               />
             </label>
           ))}
+          {visibleAnime.length === 0 && (
+            <div className="menu__hint">{i18n.menu.nothingFound}</div>
+          )}
         </div>
         {isOwner && (
           <button type="button" className="btn btn--primary" onClick={onStart}>
@@ -1166,7 +1422,9 @@ function LobbyView({
               </div>
             ))}
             {inviteCandidates.length === 0 && (
-              <div className="menu__hint">{i18n.multiplayer.noMatchingUsers}</div>
+              <div className="menu__hint multiplayer__search-empty">
+                {i18n.multiplayer.noMatchingUsers}
+              </div>
             )}
           </div>
         </div>
@@ -1260,9 +1518,34 @@ function GameView({
 }: GameViewProps) {
   const game = room.game;
   if (!game) return null;
+  const isOpeningMode = game.gameMode === "opening";
   const [nowMs, setNowMs] = useState(() => getServerSyncedNowMs());
   const [frameStatus, setFrameStatus] = useState<"loading" | "ready" | "error">("loading");
   const [frameSrc, setFrameSrc] = useState<string | null>(null);
+  const [volumePercent, setVolumePercent] = useState<number>(() =>
+    loadOpeningVolumePercent()
+  );
+  const [openingAudioReady, setOpeningAudioReady] = useState(false);
+  const [openingVideoReady, setOpeningVideoReady] = useState(false);
+  const openingLoadedRoundRef = useRef<string | null>(null);
+  const openingStartedRoundRef = useRef<string | null>(null);
+  const openingStopTimerRef = useRef<number | null>(null);
+  const openingAudioRef = useRef<HTMLAudioElement | null>(null);
+  const openingVideoRef = useRef<HTMLVideoElement | null>(null);
+  const hasOpeningVideo = isOpeningMode && currentRound.questionVideo.trim().length > 0;
+  const openingAudioEnabled =
+    isOpeningMode &&
+    !(hasOpeningVideo && room.settings.withVideo && !room.settings.videoSound);
+  const openingAudioSrc = isOpeningMode
+    ? openingAudioEnabled
+      ? currentRound.questionAudio || currentRound.questionVideo || ""
+      : ""
+    : "";
+  const needsOpeningAudio = isOpeningMode && openingAudioSrc.trim().length > 0;
+  const openingMediaReady =
+    !isOpeningMode ||
+    ((!needsOpeningAudio || openingAudioReady) &&
+      (!hasOpeningVideo || openingVideoReady));
 
   useEffect(() => {
     const timerId = window.setInterval(() => {
@@ -1273,9 +1556,16 @@ function GameView({
 
   useEffect(() => {
     setNowMs(getServerSyncedNowMs());
-  }, [game.phase, game.answerDeadlineAt, game.frameShowAt, game.frameHideAt]);
+  }, [
+    game.phase,
+    game.answerDeadlineAt,
+    game.frameShowAt,
+    game.frameHideAt,
+    currentRound.mediaStartAt,
+  ]);
 
   useEffect(() => {
+    if (isOpeningMode) return;
     if (!currentRound.questionImage) {
       setFrameStatus("error");
       setFrameSrc(null);
@@ -1309,7 +1599,172 @@ function GameView({
       image.onerror = null;
       image.src = "";
     };
-  }, [currentRound.questionId, currentRound.questionImage, room.id]);
+  }, [currentRound.questionId, currentRound.questionImage, isOpeningMode, room.id]);
+
+  useEffect(() => {
+    if (!isOpeningMode) return;
+    setOpeningAudioReady(!needsOpeningAudio);
+    setOpeningVideoReady(!hasOpeningVideo);
+    openingLoadedRoundRef.current = null;
+    openingStartedRoundRef.current = null;
+    if (openingStopTimerRef.current !== null) {
+      window.clearTimeout(openingStopTimerRef.current);
+      openingStopTimerRef.current = null;
+    }
+    const audio = openingAudioRef.current;
+    const video = openingVideoRef.current;
+    if (audio) {
+      audio.pause();
+      try {
+        audio.currentTime = 0;
+      } catch {
+        // Ignore browsers that block seeking until metadata is ready.
+      }
+    }
+    if (video) {
+      video.pause();
+      try {
+        video.currentTime = 0;
+      } catch {
+        // Ignore browsers that block seeking until metadata is ready.
+      }
+    }
+  }, [currentRound.questionId, hasOpeningVideo, isOpeningMode, needsOpeningAudio]);
+
+  useEffect(() => {
+    if (!isOpeningMode) return;
+    if (!openingMediaReady) return;
+    if (openingLoadedRoundRef.current === currentRound.questionId) return;
+    openingLoadedRoundRef.current = currentRound.questionId;
+    reportMultiplayerOpeningLoaded({
+      roomId: room.id,
+      questionId: currentRound.questionId,
+    });
+  }, [
+    currentRound.questionId,
+    isOpeningMode,
+    openingMediaReady,
+    room.id,
+  ]);
+
+  useEffect(() => {
+    if (!isOpeningMode) return;
+    saveOpeningVolumePercent(volumePercent);
+  }, [isOpeningMode, volumePercent]);
+
+  useEffect(() => {
+    if (!isOpeningMode) return;
+    const audio = openingAudioRef.current;
+    if (!audio || !needsOpeningAudio) return;
+    audio.volume = Math.max(0, Math.min(1, volumePercent / 100));
+  }, [isOpeningMode, needsOpeningAudio, volumePercent, currentRound.questionId]);
+
+  useEffect(() => {
+    if (!isOpeningMode) return;
+    const audio = openingAudioRef.current;
+    const video = openingVideoRef.current;
+    if (!audio) return;
+
+    if (game.phase !== "answering" || game.isPaused) {
+      audio.pause();
+      video?.pause();
+      return;
+    }
+    if (typeof currentRound.mediaStartAt !== "number") {
+      audio.pause();
+      video?.pause();
+      return;
+    }
+    if (!openingMediaReady) return;
+
+    const now = getServerSyncedNowMs();
+    if (now < currentRound.mediaStartAt) return;
+
+    const elapsedSec = Math.max(0, (now - currentRound.mediaStartAt) / 1000);
+    const baseSec = Number.isFinite(currentRound.mediaClipStartSec)
+      ? currentRound.mediaClipStartSec
+      : 0;
+    const targetSec = Math.max(0, baseSec + elapsedSec);
+    const clipDurationSec = Number.isFinite(currentRound.mediaClipDurationSec)
+      ? currentRound.mediaClipDurationSec
+      : room.settings.clipDurationSec;
+    const remainingMs = Math.round(clipDurationSec * 1000 - elapsedSec * 1000);
+    const roundKey = `${room.id}:${currentRound.questionId}`;
+
+    if (openingStartedRoundRef.current !== roundKey) {
+      openingStartedRoundRef.current = roundKey;
+      if (needsOpeningAudio) {
+        try {
+          audio.currentTime = targetSec;
+        } catch {
+          // Ignore browsers that block seeking until metadata is ready.
+        }
+      }
+      if (video) {
+        try {
+          video.currentTime = targetSec;
+        } catch {
+          // Ignore browsers that block seeking until metadata is ready.
+        }
+      }
+
+      if (openingStopTimerRef.current !== null) {
+        window.clearTimeout(openingStopTimerRef.current);
+        openingStopTimerRef.current = null;
+      }
+      if (remainingMs <= 0) {
+        audio.pause();
+        video?.pause();
+      } else {
+        openingStopTimerRef.current = window.setTimeout(() => {
+          openingAudioRef.current?.pause();
+          openingVideoRef.current?.pause();
+          openingStopTimerRef.current = null;
+        }, remainingMs);
+      }
+    }
+
+    if (remainingMs <= 0) {
+      audio.pause();
+      video?.pause();
+      return;
+    }
+
+    if (video && video.paused) {
+      void video.play().catch(() => {
+        // Autoplay can be blocked on some clients.
+      });
+    }
+    if (needsOpeningAudio && audio.paused) {
+      void audio.play().catch(() => {
+        // Autoplay can be blocked on some clients.
+      });
+    }
+  }, [
+    currentRound.mediaClipDurationSec,
+    currentRound.mediaClipStartSec,
+    currentRound.mediaStartAt,
+    currentRound.questionId,
+    game.isPaused,
+    game.phase,
+    isOpeningMode,
+    needsOpeningAudio,
+    nowMs,
+    openingMediaReady,
+    room.settings.clipDurationSec,
+    room.id,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      if (openingStopTimerRef.current !== null) {
+        window.clearTimeout(openingStopTimerRef.current);
+        openingStopTimerRef.current = null;
+      }
+      openingAudioRef.current?.pause();
+      openingVideoRef.current?.pause();
+    };
+  }, []);
 
   const answeredCount = room.players.reduce(
     (count, player) => count + (game.responses[player.userId] ? 1 : 0),
@@ -1348,14 +1803,28 @@ function GameView({
   const revealedCorrectId =
     game.phase === "answering" ? null : currentRound.correctAnimeId ?? null;
   const quickFrameVisible =
+    game.gameMode !== "frame" ||
     !game.quickFrameMode ||
     (game.frameShowAt !== null &&
       nowMs >= game.frameShowAt &&
-      (game.frameHideAt === null || nowMs < game.frameHideAt));
+      (game.frameHideAt === null ||
+        nowMs < game.frameHideAt + MULTIPLAYER_QUICK_FRAME_HIDE_GRACE_MS));
   const hasQuickFrameStarted =
+    game.gameMode !== "frame" ||
     !game.quickFrameMode ||
     (game.frameShowAt !== null && nowMs >= game.frameShowAt);
+  const hasOpeningMediaStarted =
+    game.gameMode !== "opening" ||
+    (typeof currentRound.mediaStartAt === "number" &&
+      nowMs >= currentRound.mediaStartAt);
+  const hasQuestionMediaStarted = hasQuickFrameStarted && hasOpeningMediaStarted;
   const showFrame = frameStatus === "ready" && frameSrc !== null && quickFrameVisible;
+  const showOpeningVideo =
+    isOpeningMode &&
+    hasOpeningVideo &&
+    typeof currentRound.mediaStartAt === "number" &&
+    nowMs >= currentRound.mediaStartAt;
+  const openingFrameHint = "Ожидание синхронизации...";
 
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
@@ -1363,7 +1832,7 @@ function GameView({
       if (target && ["INPUT", "TEXTAREA"].includes(target.tagName)) return;
       if (game.phase !== "answering") return;
       if (game.isPaused) return;
-      if (!hasQuickFrameStarted) return;
+      if (!hasQuestionMediaStarted) return;
       if (myAnswerAnimeId !== null) return;
 
       let index = -1;
@@ -1405,7 +1874,7 @@ function GameView({
   }, [
     game.phase,
     game.isPaused,
-    hasQuickFrameStarted,
+    hasQuestionMediaStarted,
     myAnswerAnimeId,
     currentRound.optionAnimeIds,
     onSelect,
@@ -1432,6 +1901,30 @@ function GameView({
               </div>
             )}
           </div>
+          {isOpeningMode && (
+            <div className="game__volume">
+              <label htmlFor="multiplayer-opening-volume" className="game__volume-label">
+                Громкость
+              </label>
+              <div className="game__volume-row">
+                <input
+                  id="multiplayer-opening-volume"
+                  className="game__volume-range"
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={1}
+                  value={volumePercent}
+                  onChange={(event) => {
+                    const parsed = Number(event.target.value);
+                    if (!Number.isFinite(parsed)) return;
+                    setVolumePercent(Math.max(0, Math.min(100, Math.round(parsed))));
+                  }}
+                />
+                <span className="game__volume-value">{volumePercent}%</span>
+              </div>
+            </div>
+          )}
           <button type="button" className="btn game__exit" onClick={onLeave}>
             {i18n.multiplayer.leaveRoomButton}
           </button>
@@ -1439,17 +1932,54 @@ function GameView({
 
         <div className="game__main">
           <div className="game__frame" aria-live="polite">
-            {showFrame ? (
-              <img src={frameSrc} alt={i18n.multiplayer.frameAlt} loading="eager" />
-            ) : null}
-            {frameStatus === "loading" && (
-              <div className="game__frame-loader">{i18n.game.frameLoading}</div>
+            {!isOpeningMode && (
+              <>
+                {showFrame ? (
+                  <img src={frameSrc} alt={i18n.multiplayer.frameAlt} loading="eager" />
+                ) : null}
+                {frameStatus === "error" && (
+                  <div className="game__frame-loader">{i18n.multiplayer.frameNotFound}</div>
+                )}
+                {frameStatus === "ready" && !showFrame && (
+                  <div className="game__frame-hidden" aria-hidden="true" />
+                )}
+              </>
             )}
-            {frameStatus === "error" && (
-              <div className="game__frame-loader">{i18n.multiplayer.frameNotFound}</div>
-            )}
-            {frameStatus === "ready" && !showFrame && (
-              <div className="game__frame-hidden" aria-hidden="true" />
+            {isOpeningMode && (
+              <>
+                <audio
+                  ref={openingAudioRef}
+                  preload="auto"
+                  src={openingAudioSrc}
+                  onLoadedData={() => setOpeningAudioReady(true)}
+                  onCanPlay={() => setOpeningAudioReady(true)}
+                  onError={() => setOpeningAudioReady(false)}
+                />
+                {hasOpeningVideo ? (
+                  <>
+                    <video
+                      ref={openingVideoRef}
+                      preload="auto"
+                      src={currentRound.questionVideo}
+                      muted
+                      playsInline
+                      style={{ visibility: showOpeningVideo ? "visible" : "hidden" }}
+                      onLoadedData={() => setOpeningVideoReady(true)}
+                      onCanPlay={() => setOpeningVideoReady(true)}
+                      onError={() => setOpeningVideoReady(true)}
+                    />
+                    {!showOpeningVideo && (
+                      <div className="game__frame-hidden game__frame-hidden--sync">
+                        {openingFrameHint}
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div className="game__frame-hidden game__frame-hidden--sync">
+                    {openingFrameHint}
+                  </div>
+                )}
+              </>
             )}
           </div>
 
@@ -1486,7 +2016,7 @@ function GameView({
                     disabled={
                       game.phase !== "answering" ||
                       game.isPaused ||
-                      !hasQuickFrameStarted ||
+                      !hasQuestionMediaStarted ||
                       myAnswerAnimeId !== null
                     }
                   >
@@ -1680,4 +2210,3 @@ function VotesPreview({ voters }: VotesPreviewProps) {
     </span>
   );
 }
-

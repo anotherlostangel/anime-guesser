@@ -3,7 +3,8 @@ export type AppRoute =
   | "/game/frame"
   | "/game/opening"
   | "/tier-list"
-  | "/multiplayer";
+  | "/multiplayer"
+  | "/multiplayer/opening";
 
 const KNOWN_ROUTES: AppRoute[] = [
   "/",
@@ -11,6 +12,7 @@ const KNOWN_ROUTES: AppRoute[] = [
   "/game/opening",
   "/tier-list",
   "/multiplayer",
+  "/multiplayer/opening",
 ];
 
 export function normalizeRoute(path: string | null | undefined): AppRoute {
