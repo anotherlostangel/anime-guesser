@@ -25,6 +25,7 @@ import {
   deleteRoom,
   findMyRoom,
   getServerSyncedNowMs,
+  getServerTimeOffsetMs,
   getMultiplayerState,
   invitePlayerDirect,
   joinRoomByDirectInvite,
@@ -34,6 +35,7 @@ import {
   listInvitedRooms,
   parseInviteSearch,
   regenerateInviteLink,
+  forceRefreshMultiplayerState,
   reportMultiplayerFrameLoaded,
   reportMultiplayerOpeningLoaded,
   resetFinishedRoomToLobby,
@@ -65,8 +67,19 @@ const DEFAULT_ANSWER_TIMER = 15;
 const DEFAULT_REVEAL_TIMER = 6;
 const DEFAULT_QUESTION_LIMIT = 20;
 const MULTIPLAYER_TIMER_TICK_MS = 50;
+const OPENING_SYNC_AUDIO_SEEK_THRESHOLD_SEC = 0.35;
+const OPENING_SYNC_VIDEO_SEEK_THRESHOLD_SEC = 0.55;
+const OPENING_SYNC_RESYNC_INTERVAL_MS = 250;
+const OPENING_SYNC_SETTLE_RESYNC_INTERVAL_MS = 200;
+const OPENING_SYNC_SETTLE_WINDOW_MS = 2500;
+const OPENING_SYNC_SETTLE_SEEK_THRESHOLD_SEC = 0.18;
+const OPENING_SYNC_PENDING_REFRESH_INTERVAL_MS = 250;
+const OPENING_SYNC_PENDING_LOADED_REPORT_INTERVAL_MS = 400;
 const MULTIPLAYER_QUICK_FRAME_HIDE_GRACE_MS = 120;
 const ONLINE_SEARCH_POLL_MS = 2000;
+const MULTIPLAYER_SYNC_DEBUG_STORAGE_KEY = "anime-frame-guesser:multiplayer-sync-debug";
+const MULTIPLAYER_SYNC_DEBUG_QUERY_KEYS = ["syncDebug", "mpSyncDebug", "sync_debug"] as const;
+const DEBUG_DRIFT_REFERENCE_FPS = 24;
 
 function displayLogin(user: { login: string | null; nickname: string }): string {
   const login = user.login?.trim() ?? "";
@@ -82,6 +95,90 @@ function parseModeFromSearch(search: string): MultiplayerGameMode | null {
   if (value === "opening") return "opening";
   if (value === "frame") return "frame";
   return null;
+}
+
+
+type OpeningVideoFrameStats = {
+  totalFrames: number | null;
+  droppedFrames: number | null;
+  decodedFps: number | null;
+  droppedFps: number | null;
+};
+
+type VideoWithFrameCounters = HTMLVideoElement & {
+  webkitDecodedFrameCount?: number;
+  webkitDroppedFrameCount?: number;
+};
+
+function parseDebugFlagValue(raw: string | null): boolean | null {
+  if (raw === null) return null;
+  const value = raw.trim().toLowerCase();
+  if (["1", "true", "on", "yes"].includes(value)) return true;
+  if (["0", "false", "off", "no"].includes(value)) return false;
+  return null;
+}
+
+function loadMultiplayerSyncDebugEnabled(): boolean {
+  if (typeof window === "undefined") return false;
+
+  try {
+    const search = new URLSearchParams(window.location.search);
+    for (const key of MULTIPLAYER_SYNC_DEBUG_QUERY_KEYS) {
+      const parsed = parseDebugFlagValue(search.get(key));
+      if (parsed !== null) {
+        window.localStorage.setItem(
+          MULTIPLAYER_SYNC_DEBUG_STORAGE_KEY,
+          parsed ? "1" : "0"
+        );
+        return parsed;
+      }
+    }
+
+    const stored = parseDebugFlagValue(
+      window.localStorage.getItem(MULTIPLAYER_SYNC_DEBUG_STORAGE_KEY)
+    );
+    return stored ?? false;
+  } catch {
+    return false;
+  }
+}
+
+function formatDebugMs(valueMs: number | null): string {
+  if (valueMs === null || !Number.isFinite(valueMs)) return "--";
+  const rounded = Math.round(valueMs);
+  const prefix = rounded > 0 ? "+" : "";
+  return `${prefix}${rounded} ms`;
+}
+
+function formatDebugSeconds(valueSec: number | null): string {
+  if (valueSec === null || !Number.isFinite(valueSec)) return "--";
+  return `${valueSec.toFixed(3)} s`;
+}
+
+function formatDebugFrames(valueMs: number | null): string {
+  if (valueMs === null || !Number.isFinite(valueMs)) return "--";
+  const frames = (valueMs / 1000) * DEBUG_DRIFT_REFERENCE_FPS;
+  const prefix = frames > 0 ? "+" : "";
+  return `${prefix}${frames.toFixed(1)} fr`;
+}
+
+function formatDebugRate(value: number | null, suffix: string): string {
+  if (value === null || !Number.isFinite(value)) return "--";
+  return `${value.toFixed(2)} ${suffix}`;
+}
+
+function formatDebugMediaState(state: {
+  paused: boolean | null;
+  readyState: number | null;
+} | null): string {
+  if (!state) return "--";
+  const play =
+    state.paused === null ? "paused=?" : state.paused ? "paused" : "playing";
+  const ready =
+    state.readyState === null || !Number.isFinite(state.readyState)
+      ? "rs=?"
+      : `rs=${Math.round(state.readyState)}`;
+  return `${play}, ${ready}`;
 }
 
 export default function Multiplayer({
@@ -1519,6 +1616,7 @@ function GameView({
   const game = room.game;
   if (!game) return null;
   const isOpeningMode = game.gameMode === "opening";
+  const syncDebugEnabled = useMemo(() => loadMultiplayerSyncDebugEnabled(), []);
   const [nowMs, setNowMs] = useState(() => getServerSyncedNowMs());
   const [frameStatus, setFrameStatus] = useState<"loading" | "ready" | "error">("loading");
   const [frameSrc, setFrameSrc] = useState<string | null>(null);
@@ -1527,21 +1625,35 @@ function GameView({
   );
   const [openingAudioReady, setOpeningAudioReady] = useState(false);
   const [openingVideoReady, setOpeningVideoReady] = useState(false);
-  const openingLoadedRoundRef = useRef<string | null>(null);
+  const [openingVideoFrameStats, setOpeningVideoFrameStats] =
+    useState<OpeningVideoFrameStats | null>(null);
   const openingStartedRoundRef = useRef<string | null>(null);
+  const openingPreparedRoundRef = useRef<string | null>(null);
   const openingStopTimerRef = useRef<number | null>(null);
+  const openingLastResyncAtRef = useRef<number>(0);
   const openingAudioRef = useRef<HTMLAudioElement | null>(null);
   const openingVideoRef = useRef<HTMLVideoElement | null>(null);
   const hasOpeningVideo = isOpeningMode && currentRound.questionVideo.trim().length > 0;
   const openingAudioEnabled =
     isOpeningMode &&
     !(hasOpeningVideo && room.settings.withVideo && !room.settings.videoSound);
+  const openingVideoSrc = isOpeningMode ? currentRound.questionVideo.trim() : "";
   const openingAudioSrc = isOpeningMode
     ? openingAudioEnabled
       ? currentRound.questionAudio || currentRound.questionVideo || ""
       : ""
     : "";
-  const needsOpeningAudio = isOpeningMode && openingAudioSrc.trim().length > 0;
+  const useVideoElementAudio =
+    isOpeningMode &&
+    hasOpeningVideo &&
+    room.settings.withVideo &&
+    room.settings.videoSound &&
+    openingAudioSrc.trim().length > 0 &&
+    openingAudioSrc.trim() === openingVideoSrc;
+  const needsOpeningAudio =
+    isOpeningMode &&
+    !useVideoElementAudio &&
+    openingAudioSrc.trim().length > 0;
   const openingMediaReady =
     !isOpeningMode ||
     ((!needsOpeningAudio || openingAudioReady) &&
@@ -1605,8 +1717,9 @@ function GameView({
     if (!isOpeningMode) return;
     setOpeningAudioReady(!needsOpeningAudio);
     setOpeningVideoReady(!hasOpeningVideo);
-    openingLoadedRoundRef.current = null;
     openingStartedRoundRef.current = null;
+    openingPreparedRoundRef.current = null;
+    openingLastResyncAtRef.current = 0;
     if (openingStopTimerRef.current !== null) {
       window.clearTimeout(openingStopTimerRef.current);
       openingStopTimerRef.current = null;
@@ -1614,7 +1727,7 @@ function GameView({
     const audio = openingAudioRef.current;
     const video = openingVideoRef.current;
     if (audio) {
-      audio.pause();
+      audio?.pause();
       try {
         audio.currentTime = 0;
       } catch {
@@ -1631,20 +1744,98 @@ function GameView({
     }
   }, [currentRound.questionId, hasOpeningVideo, isOpeningMode, needsOpeningAudio]);
 
+
   useEffect(() => {
     if (!isOpeningMode) return;
     if (!openingMediaReady) return;
-    if (openingLoadedRoundRef.current === currentRound.questionId) return;
-    openingLoadedRoundRef.current = currentRound.questionId;
-    reportMultiplayerOpeningLoaded({
-      roomId: room.id,
-      questionId: currentRound.questionId,
-    });
+    if (game.phase !== "answering" || game.isPaused) return;
+    if (typeof currentRound.mediaStartAt === "number") return;
+
+    const baseSec = Number.isFinite(currentRound.mediaClipStartSec)
+      ? currentRound.mediaClipStartSec
+      : 0;
+    const prepareAndMaybeEmitLoaded = () => {
+      const audio = openingAudioRef.current;
+      const video = openingVideoRef.current;
+
+      if (needsOpeningAudio && audio) {
+        const audioDrift = Math.abs(audio.currentTime - baseSec);
+        if (audioDrift >= OPENING_SYNC_AUDIO_SEEK_THRESHOLD_SEC) {
+          try {
+            audio.currentTime = baseSec;
+          } catch {
+            // Ignore browsers that block seeking until metadata is ready.
+          }
+        }
+      }
+      if (video) {
+        const videoDrift = Math.abs(video.currentTime - baseSec);
+        if (videoDrift >= OPENING_SYNC_VIDEO_SEEK_THRESHOLD_SEC) {
+          try {
+            video.currentTime = baseSec;
+          } catch {
+            // Ignore browsers that block seeking until metadata is ready.
+          }
+        }
+      }
+
+      const audioReadyAtStart =
+        !needsOpeningAudio ||
+        (audio !== null && audio.readyState >= 2 && Math.abs(audio.currentTime - baseSec) < 0.2);
+      const videoReadyAtStart =
+        !hasOpeningVideo ||
+        (video !== null && video.readyState >= 2 && Math.abs(video.currentTime - baseSec) < 0.25);
+      if (!audioReadyAtStart || !videoReadyAtStart) return;
+
+      reportMultiplayerOpeningLoaded({
+        roomId: room.id,
+        questionId: currentRound.questionId,
+      });
+    };
+
+    prepareAndMaybeEmitLoaded();
+    const timerId = window.setInterval(
+      prepareAndMaybeEmitLoaded,
+      OPENING_SYNC_PENDING_LOADED_REPORT_INTERVAL_MS
+    );
+    return () => window.clearInterval(timerId);
   }, [
+    currentRound.mediaClipStartSec,
+    currentRound.mediaStartAt,
     currentRound.questionId,
+    game.isPaused,
+    game.phase,
+    hasOpeningVideo,
     isOpeningMode,
+    needsOpeningAudio,
     openingMediaReady,
     room.id,
+  ]);
+
+  useEffect(() => {
+    if (!isOpeningMode) return;
+    if (!openingMediaReady) return;
+    if (game.phase !== "answering" || game.isPaused) return;
+    if (typeof currentRound.mediaStartAt === "number") return;
+
+    const refreshSyncState = () => {
+      void forceRefreshMultiplayerState().catch(() => {
+        // Keep retrying while waiting for media start sync.
+      });
+    };
+
+    refreshSyncState();
+    const timerId = window.setInterval(
+      refreshSyncState,
+      OPENING_SYNC_PENDING_REFRESH_INTERVAL_MS
+    );
+    return () => window.clearInterval(timerId);
+  }, [
+    currentRound.mediaStartAt,
+    game.isPaused,
+    game.phase,
+    isOpeningMode,
+    openingMediaReady,
   ]);
 
   useEffect(() => {
@@ -1654,24 +1845,91 @@ function GameView({
 
   useEffect(() => {
     if (!isOpeningMode) return;
+    if (!openingMediaReady) return;
+    if (game.phase !== "answering" || game.isPaused) return;
+
+    const baseSec = Number.isFinite(currentRound.mediaClipStartSec)
+      ? currentRound.mediaClipStartSec
+      : 0;
+    const roundKey = `${room.id}:${currentRound.questionId}:${baseSec}`;
+    if (openingPreparedRoundRef.current === roundKey) return;
+    openingPreparedRoundRef.current = roundKey;
+
     const audio = openingAudioRef.current;
-    if (!audio || !needsOpeningAudio) return;
-    audio.volume = Math.max(0, Math.min(1, volumePercent / 100));
-  }, [isOpeningMode, needsOpeningAudio, volumePercent, currentRound.questionId]);
+    const video = openingVideoRef.current;
+    if (needsOpeningAudio && audio) {
+      try {
+        audio.currentTime = baseSec;
+      } catch {
+        // Ignore browsers that block seeking until metadata is ready.
+      }
+    }
+    if (video) {
+      try {
+        video.currentTime = baseSec;
+      } catch {
+        // Ignore browsers that block seeking until metadata is ready.
+      }
+    }
+  }, [
+    currentRound.mediaClipStartSec,
+    currentRound.questionId,
+    game.isPaused,
+    game.phase,
+    isOpeningMode,
+    needsOpeningAudio,
+    openingMediaReady,
+    room.id,
+  ]);
+
+
+  useEffect(() => {
+    if (!isOpeningMode) return;
+    const volume = Math.max(0, Math.min(1, volumePercent / 100));
+    if (needsOpeningAudio) {
+      const audio = openingAudioRef.current;
+      if (!audio) return;
+      audio.volume = volume;
+      return;
+    }
+    if (useVideoElementAudio) {
+      const video = openingVideoRef.current;
+      if (!video) return;
+      video.volume = volume;
+    }
+  }, [
+    currentRound.questionId,
+    isOpeningMode,
+    needsOpeningAudio,
+    useVideoElementAudio,
+    volumePercent,
+  ]);
 
   useEffect(() => {
     if (!isOpeningMode) return;
     const audio = openingAudioRef.current;
     const video = openingVideoRef.current;
-    if (!audio) return;
+    if (needsOpeningAudio && !audio) return;
+    if (!needsOpeningAudio && !video) return;
+
+    const clearStopTimer = () => {
+      if (openingStopTimerRef.current !== null) {
+        window.clearTimeout(openingStopTimerRef.current);
+        openingStopTimerRef.current = null;
+      }
+    };
 
     if (game.phase !== "answering" || game.isPaused) {
-      audio.pause();
+      clearStopTimer();
+      audio?.pause();
       video?.pause();
       return;
     }
     if (typeof currentRound.mediaStartAt !== "number") {
-      audio.pause();
+      clearStopTimer();
+      openingStartedRoundRef.current = null;
+      openingLastResyncAtRef.current = 0;
+      audio?.pause();
       video?.pause();
       return;
     }
@@ -1684,50 +1942,77 @@ function GameView({
     const baseSec = Number.isFinite(currentRound.mediaClipStartSec)
       ? currentRound.mediaClipStartSec
       : 0;
-    const targetSec = Math.max(0, baseSec + elapsedSec);
     const clipDurationSec = Number.isFinite(currentRound.mediaClipDurationSec)
       ? currentRound.mediaClipDurationSec
       : room.settings.clipDurationSec;
-    const remainingMs = Math.round(clipDurationSec * 1000 - elapsedSec * 1000);
-    const roundKey = `${room.id}:${currentRound.questionId}`;
+    const clipEndSec = Math.max(baseSec, baseSec + clipDurationSec);
+    const targetSec = Math.min(clipEndSec, Math.max(0, baseSec + elapsedSec));
+    const remainingMs = Math.max(0, Math.round(clipDurationSec * 1000 - elapsedSec * 1000));
+    const roundKey = `${room.id}:${currentRound.questionId}:${currentRound.mediaStartAt}:${baseSec}`;
 
-    if (openingStartedRoundRef.current !== roundKey) {
-      openingStartedRoundRef.current = roundKey;
-      if (needsOpeningAudio) {
+    if (remainingMs <= 0) {
+      clearStopTimer();
+      audio?.pause();
+      video?.pause();
+      return;
+    }
+
+    const syncMediaPosition = (force: boolean): void => {
+      const audioDriftSec = needsOpeningAudio && audio
+        ? Math.abs(audio.currentTime - targetSec)
+        : 0;
+      const videoDriftSec = video ? Math.abs(video.currentTime - targetSec) : 0;
+      const elapsedSinceStartMs = now - currentRound.mediaStartAt;
+      const isSettleWindow =
+        elapsedSinceStartMs >= 0 && elapsedSinceStartMs <= OPENING_SYNC_SETTLE_WINDOW_MS;
+      const audioSeekThresholdSec = isSettleWindow
+        ? Math.min(OPENING_SYNC_AUDIO_SEEK_THRESHOLD_SEC, OPENING_SYNC_SETTLE_SEEK_THRESHOLD_SEC)
+        : OPENING_SYNC_AUDIO_SEEK_THRESHOLD_SEC;
+      const videoSeekThresholdSec = isSettleWindow
+        ? Math.min(OPENING_SYNC_VIDEO_SEEK_THRESHOLD_SEC, OPENING_SYNC_SETTLE_SEEK_THRESHOLD_SEC)
+        : OPENING_SYNC_VIDEO_SEEK_THRESHOLD_SEC;
+      const hasLargeDrift = audioDriftSec >= 1.2 || videoDriftSec >= 1.2;
+      const hasSeekableDrift =
+        audioDriftSec >= audioSeekThresholdSec || videoDriftSec >= videoSeekThresholdSec;
+      const resyncIntervalMs = isSettleWindow
+        ? OPENING_SYNC_SETTLE_RESYNC_INTERVAL_MS
+        : OPENING_SYNC_RESYNC_INTERVAL_MS;
+      const shouldResyncBySeek = force || hasLargeDrift || hasSeekableDrift;
+      if (!shouldResyncBySeek) return;
+      if (!force && now - openingLastResyncAtRef.current < resyncIntervalMs) return;
+      openingLastResyncAtRef.current = now;
+
+      if (needsOpeningAudio && audio && (force || audioDriftSec >= audioSeekThresholdSec)) {
         try {
           audio.currentTime = targetSec;
         } catch {
           // Ignore browsers that block seeking until metadata is ready.
         }
       }
-      if (video) {
+
+      if (video && (force || videoDriftSec >= videoSeekThresholdSec)) {
         try {
           video.currentTime = targetSec;
         } catch {
           // Ignore browsers that block seeking until metadata is ready.
         }
       }
+    };
 
-      if (openingStopTimerRef.current !== null) {
-        window.clearTimeout(openingStopTimerRef.current);
+    if (openingStartedRoundRef.current !== roundKey) {
+      openingStartedRoundRef.current = roundKey;
+      openingPreparedRoundRef.current = roundKey;
+      openingLastResyncAtRef.current = 0;
+      syncMediaPosition(true);
+
+      clearStopTimer();
+      openingStopTimerRef.current = window.setTimeout(() => {
+        openingAudioRef.current?.pause();
+        openingVideoRef.current?.pause();
         openingStopTimerRef.current = null;
-      }
-      if (remainingMs <= 0) {
-        audio.pause();
-        video?.pause();
-      } else {
-        openingStopTimerRef.current = window.setTimeout(() => {
-          openingAudioRef.current?.pause();
-          openingVideoRef.current?.pause();
-          openingStopTimerRef.current = null;
-        }, remainingMs);
-      }
-    }
-
-    if (remainingMs <= 0) {
-      audio.pause();
-      video?.pause();
-      return;
+      }, remainingMs);
+    } else {
+      syncMediaPosition(false);
     }
 
     if (video && video.paused) {
@@ -1735,7 +2020,7 @@ function GameView({
         // Autoplay can be blocked on some clients.
       });
     }
-    if (needsOpeningAudio && audio.paused) {
+    if (needsOpeningAudio && audio && audio.paused) {
       void audio.play().catch(() => {
         // Autoplay can be blocked on some clients.
       });
@@ -1818,13 +2103,78 @@ function GameView({
     (typeof currentRound.mediaStartAt === "number" &&
       nowMs >= currentRound.mediaStartAt);
   const hasQuestionMediaStarted = hasQuickFrameStarted && hasOpeningMediaStarted;
-  const showFrame = frameStatus === "ready" && frameSrc !== null && quickFrameVisible;
+  const revealFrameVisible =
+    game.gameMode === "frame" && (game.phase === "reveal" || game.phase === "finished");
+  const showFrame =
+    frameStatus === "ready" &&
+    frameSrc !== null &&
+    (quickFrameVisible || revealFrameVisible);
   const showOpeningVideo =
     isOpeningMode &&
     hasOpeningVideo &&
+    openingMediaReady &&
     typeof currentRound.mediaStartAt === "number" &&
     nowMs >= currentRound.mediaStartAt;
-  const openingFrameHint = "Ожидание синхронизации...";
+  const debugServerOffsetMs = Math.round(getServerTimeOffsetMs());
+  const debugAnswerDeadlineInMs =
+    game.answerDeadlineAt === null ? null : game.answerDeadlineAt - nowMs;
+  const debugRevealDeadlineInMs =
+    game.revealUntilAt === null ? null : game.revealUntilAt - nowMs;
+  const debugFrameShowInMs =
+    game.frameShowAt === null ? null : game.frameShowAt - nowMs;
+  const debugFrameHideInMs =
+    game.frameHideAt === null ? null : game.frameHideAt - nowMs;
+  const openingDebugBaseSec = Number.isFinite(currentRound.mediaClipStartSec)
+    ? currentRound.mediaClipStartSec
+    : 0;
+  const openingDebugDurationSec = Number.isFinite(currentRound.mediaClipDurationSec)
+    ? currentRound.mediaClipDurationSec
+    : room.settings.clipDurationSec;
+  const openingDebugClipEndSec = Math.max(
+    openingDebugBaseSec,
+    openingDebugBaseSec + openingDebugDurationSec
+  );
+  const openingDebugStartInMs =
+    typeof currentRound.mediaStartAt === "number"
+      ? currentRound.mediaStartAt - nowMs
+      : null;
+  const openingDebugTargetSec =
+    typeof currentRound.mediaStartAt === "number"
+      ? Math.min(
+          openingDebugClipEndSec,
+          Math.max(
+            0,
+            openingDebugBaseSec +
+              Math.max(0, (nowMs - currentRound.mediaStartAt) / 1000)
+          )
+        )
+      : null;
+  const openingDebugAudioSec = needsOpeningAudio
+    ? openingAudioRef.current?.currentTime ?? null
+    : null;
+  const openingDebugVideoSec = hasOpeningVideo
+    ? openingVideoRef.current?.currentTime ?? null
+    : null;
+  const openingDebugAudioDriftMs =
+    openingDebugTargetSec === null || openingDebugAudioSec === null
+      ? null
+      : (openingDebugAudioSec - openingDebugTargetSec) * 1000;
+  const openingDebugVideoDriftMs =
+    openingDebugTargetSec === null || openingDebugVideoSec === null
+      ? null
+      : (openingDebugVideoSec - openingDebugTargetSec) * 1000;
+  const openingDebugAudioState = needsOpeningAudio
+    ? {
+        paused: openingAudioRef.current?.paused ?? null,
+        readyState: openingAudioRef.current?.readyState ?? null,
+      }
+    : null;
+  const openingDebugVideoState = hasOpeningVideo
+    ? {
+        paused: openingVideoRef.current?.paused ?? null,
+        readyState: openingVideoRef.current?.readyState ?? null,
+      }
+    : null;
 
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
@@ -1904,7 +2254,7 @@ function GameView({
           {isOpeningMode && (
             <div className="game__volume">
               <label htmlFor="multiplayer-opening-volume" className="game__volume-label">
-                Громкость
+                  Громкость
               </label>
               <div className="game__volume-row">
                 <input
@@ -1947,21 +2297,23 @@ function GameView({
             )}
             {isOpeningMode && (
               <>
-                <audio
+                {needsOpeningAudio && (
+                  <audio
                   ref={openingAudioRef}
                   preload="auto"
                   src={openingAudioSrc}
                   onLoadedData={() => setOpeningAudioReady(true)}
                   onCanPlay={() => setOpeningAudioReady(true)}
                   onError={() => setOpeningAudioReady(false)}
-                />
+                  />
+                )}
                 {hasOpeningVideo ? (
                   <>
                     <video
                       ref={openingVideoRef}
                       preload="auto"
                       src={currentRound.questionVideo}
-                      muted
+                      muted={!useVideoElementAudio}
                       playsInline
                       style={{ visibility: showOpeningVideo ? "visible" : "hidden" }}
                       onLoadedData={() => setOpeningVideoReady(true)}
@@ -1969,19 +2321,111 @@ function GameView({
                       onError={() => setOpeningVideoReady(true)}
                     />
                     {!showOpeningVideo && (
-                      <div className="game__frame-hidden game__frame-hidden--sync">
-                        {openingFrameHint}
-                      </div>
+                      <div className="game__frame-hidden game__frame-hidden--sync" />
                     )}
                   </>
                 ) : (
-                  <div className="game__frame-hidden game__frame-hidden--sync">
-                    {openingFrameHint}
-                  </div>
+                  <div className="game__frame-hidden game__frame-hidden--sync" />
                 )}
               </>
-            )}
+             )}
           </div>
+
+          {syncDebugEnabled && (
+            <div className="multiplayer-sync-debug" aria-live="off">
+              <div className="multiplayer-sync-debug__title">Sync debug</div>
+              <div className="multiplayer-sync-debug__row">
+                <span>phase</span>
+                <strong>{game.isPaused ? game.phase + " (paused)" : game.phase}</strong>
+              </div>
+              <div className="multiplayer-sync-debug__row">
+                <span>round</span>
+                <strong>{String(game.currentRound + 1) + "/" + String(game.rounds.length)}</strong>
+              </div>
+              <div className="multiplayer-sync-debug__row">
+                <span>server offset</span>
+                <strong>{formatDebugMs(debugServerOffsetMs)}</strong>
+              </div>
+              <div className="multiplayer-sync-debug__row">
+                <span>answer deadline</span>
+                <strong>{formatDebugMs(debugAnswerDeadlineInMs)}</strong>
+              </div>
+              <div className="multiplayer-sync-debug__row">
+                <span>reveal deadline</span>
+                <strong>{formatDebugMs(debugRevealDeadlineInMs)}</strong>
+              </div>
+
+              {isOpeningMode ? (
+                <>
+                  <div className="multiplayer-sync-debug__row">
+                    <span>media ready</span>
+                    <strong>{openingMediaReady ? "ready" : "loading"}</strong>
+                  </div>
+                  <div className="multiplayer-sync-debug__row">
+                    <span>media start in</span>
+                    <strong>{formatDebugMs(openingDebugStartInMs)}</strong>
+                  </div>
+                  <div className="multiplayer-sync-debug__row">
+                    <span>target time</span>
+                    <strong>{formatDebugSeconds(openingDebugTargetSec)}</strong>
+                  </div>
+                  <div className="multiplayer-sync-debug__row">
+                    <span>audio current</span>
+                    <strong>{formatDebugSeconds(openingDebugAudioSec)}</strong>
+                  </div>
+                  <div className="multiplayer-sync-debug__row">
+                    <span>audio drift</span>
+                    <strong>{formatDebugMs(openingDebugAudioDriftMs) + " (" + formatDebugFrames(openingDebugAudioDriftMs) + ")"}</strong>
+                  </div>
+                  <div className="multiplayer-sync-debug__row">
+                    <span>video current</span>
+                    <strong>{formatDebugSeconds(openingDebugVideoSec)}</strong>
+                  </div>
+                  <div className="multiplayer-sync-debug__row">
+                    <span>video drift</span>
+                    <strong>{formatDebugMs(openingDebugVideoDriftMs) + " (" + formatDebugFrames(openingDebugVideoDriftMs) + ")"}</strong>
+                  </div>
+                  <div className="multiplayer-sync-debug__row">
+                    <span>audio state</span>
+                    <strong>{formatDebugMediaState(openingDebugAudioState)}</strong>
+                  </div>
+                  <div className="multiplayer-sync-debug__row">
+                    <span>video state</span>
+                    <strong>{formatDebugMediaState(openingDebugVideoState)}</strong>
+                  </div>
+                  <div className="multiplayer-sync-debug__row">
+                    <span>decoded fps</span>
+                    <strong>{formatDebugRate(openingVideoFrameStats?.decodedFps ?? null, "fps")}</strong>
+                  </div>
+                  <div className="multiplayer-sync-debug__row">
+                    <span>dropped fps</span>
+                    <strong>{formatDebugRate(openingVideoFrameStats?.droppedFps ?? null, "fps")}</strong>
+                  </div>
+                  <div className="multiplayer-sync-debug__row">
+                    <span>frames total/drop</span>
+                    <strong>
+                      {String(openingVideoFrameStats?.totalFrames ?? "--") + "/" + String(openingVideoFrameStats?.droppedFrames ?? "--")}
+                    </strong>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="multiplayer-sync-debug__row">
+                    <span>quick frame visible</span>
+                    <strong>{quickFrameVisible ? "yes" : "no"}</strong>
+                  </div>
+                  <div className="multiplayer-sync-debug__row">
+                    <span>frame show in</span>
+                    <strong>{formatDebugMs(debugFrameShowInMs)}</strong>
+                  </div>
+                  <div className="multiplayer-sync-debug__row">
+                    <span>frame hide in</span>
+                    <strong>{formatDebugMs(debugFrameHideInMs)}</strong>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
 
           <div className="game__answers">
             <div className="options multiplayer-game__options">
@@ -2210,3 +2654,39 @@ function VotesPreview({ voters }: VotesPreviewProps) {
     </span>
   );
 }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

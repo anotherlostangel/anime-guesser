@@ -132,6 +132,9 @@ let socket: Socket | null = null;
 let syncInFlight: Promise<void> | null = null;
 let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 let serverTimeOffsetMs = 0;
+let serverTimeOffsetInitialized = false;
+const SERVER_OFFSET_SMOOTHING_ALPHA = 0.35;
+const SERVER_OFFSET_LARGE_JUMP_MS = 300;
 let state: MultiplayerState = {
   rooms: {},
   revision: 0,
@@ -189,9 +192,48 @@ function emitState(): void {
   }
 }
 
-function applySync(payload: UserSyncPayload): void {
+function updateServerTimeOffset(
+  serverNow: number,
+  timing?: {
+    requestStartedAt?: number;
+    responseReceivedAt?: number;
+  }
+): void {
+  let measuredOffsetMs = serverNow - Date.now();
+  if (
+    typeof timing?.requestStartedAt === "number" &&
+    typeof timing.responseReceivedAt === "number"
+  ) {
+    const clientMidpoint =
+      timing.requestStartedAt +
+      (timing.responseReceivedAt - timing.requestStartedAt) / 2;
+    measuredOffsetMs = serverNow - clientMidpoint;
+  }
+
+  if (!serverTimeOffsetInitialized) {
+    serverTimeOffsetMs = measuredOffsetMs;
+    serverTimeOffsetInitialized = true;
+    return;
+  }
+
+  const deltaMs = measuredOffsetMs - serverTimeOffsetMs;
+  if (Math.abs(deltaMs) >= SERVER_OFFSET_LARGE_JUMP_MS) {
+    serverTimeOffsetMs = measuredOffsetMs;
+    return;
+  }
+
+  serverTimeOffsetMs += deltaMs * SERVER_OFFSET_SMOOTHING_ALPHA;
+}
+
+function applySync(
+  payload: UserSyncPayload,
+  timing?: {
+    requestStartedAt?: number;
+    responseReceivedAt?: number;
+  }
+): void {
   if (Number.isFinite(payload.serverNow)) {
-    serverTimeOffsetMs = payload.serverNow - Date.now();
+    updateServerTimeOffset(payload.serverNow, timing);
   }
   state = nextStateFromSync(payload);
   emitState();
@@ -214,9 +256,11 @@ async function parseApiError(response: Response): Promise<string> {
 }
 
 async function refreshState(): Promise<void> {
+  const requestStartedAt = Date.now();
   const response = await fetch("/api/multiplayer/state", {
     credentials: "include",
   });
+  const responseReceivedAt = Date.now();
 
   if (response.status === 401) {
     state = {
@@ -232,7 +276,10 @@ async function refreshState(): Promise<void> {
   }
 
   const payload = (await response.json()) as UserSyncPayload;
-  applySync(payload);
+  applySync(payload, {
+    requestStartedAt,
+    responseReceivedAt,
+  });
 }
 
 function ensureSocket(): void {
@@ -313,6 +360,7 @@ export function resetMultiplayerClient(): void {
     socket = null;
   }
   serverTimeOffsetMs = 0;
+  serverTimeOffsetInitialized = false;
   state = {
     rooms: {},
     revision: state.revision + 1,
@@ -325,8 +373,16 @@ export function getServerSyncedNowMs(): number {
   return Date.now() + serverTimeOffsetMs;
 }
 
+export function getServerTimeOffsetMs(): number {
+  return serverTimeOffsetMs;
+}
+
 export function getMultiplayerState(): MultiplayerState {
   return clone(state);
+}
+
+export async function forceRefreshMultiplayerState(): Promise<void> {
+  await scheduleRefresh();
 }
 
 export function subscribeMultiplayerState(

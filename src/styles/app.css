@@ -1,4 +1,4 @@
-﻿@import url("https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&display=swap");
+@import url("https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&display=swap");
 
 @tailwind utilities;
 
@@ -1525,6 +1525,46 @@ body {
   height: 100%;
 }
 
+.multiplayer-sync-debug {
+  width: 100%;
+  max-width: min(100%, var(--frame-max));
+  border: 1px solid #2a3b49;
+  border-radius: 12px;
+  background: rgba(7, 12, 18, 0.92);
+  color: #cfe0ee;
+  padding: 10px 12px;
+  display: grid;
+  gap: 6px;
+  font-family: "JetBrains Mono", "Consolas", "Menlo", monospace;
+  font-size: 12px;
+  line-height: 1.25;
+}
+
+.multiplayer-sync-debug__title {
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-weight: 700;
+  color: #8fb4cf;
+  border-bottom: 1px solid rgba(143, 180, 207, 0.3);
+  padding-bottom: 4px;
+}
+
+.multiplayer-sync-debug__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.multiplayer-sync-debug__row span {
+  opacity: 0.85;
+}
+
+.multiplayer-sync-debug__row strong {
+  color: #eff7ff;
+  font-weight: 700;
+}
+
 .multiplayer-game__rail {
   width: 100%;
   border: 2px solid var(--border);
@@ -1848,6 +1888,11 @@ body {
   .game__answers {
     height: auto;
     max-width: 100%;
+  }
+
+  .multiplayer-sync-debug {
+    font-size: 11px;
+    padding: 8px 10px;
   }
 
   .options {

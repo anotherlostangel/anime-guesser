@@ -4,7 +4,8 @@ import cookie from "@fastify/cookie";
 import rateLimit from "@fastify/rate-limit";
 import { Prisma, RoomStatus, type User } from "@prisma/client";
 import { Server as SocketIOServer, type Socket } from "socket.io";
-import { readFile } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { readFile, stat } from "node:fs/promises";
 import { extname, isAbsolute, relative, resolve } from "node:path";
 import {
   authRules,
@@ -142,6 +143,7 @@ type RuntimeGame = {
   revealUntilAt: number | null;
   responses: Record<string, RuntimeAnswer>;
   revealResponses: Record<string, RuntimeAnswer>;
+  roundResultsSavingRound: number | null;
   finishedAt: number | null;
   isPaused: boolean;
   pauseUntilAt: number | null;
@@ -305,8 +307,10 @@ const FRAME_FILES_ROOT = resolve(process.cwd(), "public", "frames");
 const OPENING_FILES_ROOT = resolve(process.cwd(), "public", "openings");
 const FRAME_SYNC_FALLBACK_TIMEOUT_MS = 2500;
 const FRAME_SYNC_SCHEDULE_LEAD_MS = 350;
-const OPENING_SYNC_FALLBACK_TIMEOUT_MS = 4500;
-const OPENING_SYNC_SCHEDULE_LEAD_MS = 250;
+const OPENING_SYNC_FALLBACK_TIMEOUT_MS = 8000;
+const OPENING_SYNC_FIRST_ROUND_FALLBACK_TIMEOUT_MS = 8000;
+const OPENING_SYNC_SCHEDULE_LEAD_MS = 900;
+const OPENING_SYNC_FIRST_ROUND_SCHEDULE_LEAD_MS = 1800;
 const OPENING_CLIP_DURATION_DEFAULT_SEC = 5;
 const OPENING_CLIP_DURATION_MIN_SEC = 1;
 const OPENING_CLIP_DURATION_MAX_SEC = 60;
@@ -348,6 +352,43 @@ function detectOpeningMediaMimeType(filePath: string): string {
   if (ext === ".mp4") return "video/mp4";
   if (ext === ".mkv") return "video/x-matroska";
   return "application/octet-stream";
+}
+
+function parseHttpByteRange(
+  rangeHeader: string,
+  fileSize: number
+): { start: number; end: number } | null {
+  const raw = rangeHeader.trim().toLowerCase();
+  if (!raw.startsWith("bytes=")) return null;
+  const firstRange = raw.slice("bytes=".length).split(",")[0]?.trim() ?? "";
+  if (!firstRange) return null;
+  const [rawStart, rawEnd] = firstRange.split("-", 2);
+  const hasStart = rawStart !== undefined && rawStart.length > 0;
+  const hasEnd = rawEnd !== undefined && rawEnd.length > 0;
+  if (!hasStart && !hasEnd) return null;
+
+  if (!hasStart && hasEnd) {
+    const suffix = Number.parseInt(rawEnd, 10);
+    if (!Number.isFinite(suffix) || suffix <= 0) return null;
+    const bounded = Math.min(fileSize, suffix);
+    return {
+      start: Math.max(0, fileSize - bounded),
+      end: fileSize - 1,
+    };
+  }
+
+  const start = Number.parseInt(rawStart, 10);
+  if (!Number.isFinite(start) || start < 0 || start >= fileSize) return null;
+  if (!hasEnd) {
+    return { start, end: fileSize - 1 };
+  }
+
+  const end = Number.parseInt(rawEnd, 10);
+  if (!Number.isFinite(end) || end < start) return null;
+  return {
+    start,
+    end: Math.min(fileSize - 1, end),
+  };
 }
 
 function resolveFrameAbsolutePath(sourceFramePath: string): string | null {
@@ -852,8 +893,12 @@ function initRuntimeQuickFrameWindow(runtime: RuntimeGame, now: number): void {
 
 function initRuntimeOpeningSyncWindow(runtime: RuntimeGame, now: number): void {
   runtime.openingLoadedUserIds.clear();
+  const openingSyncFallbackTimeoutMs =
+    runtime.currentRound === 0
+      ? OPENING_SYNC_FIRST_ROUND_FALLBACK_TIMEOUT_MS
+      : OPENING_SYNC_FALLBACK_TIMEOUT_MS;
   runtime.openingSyncTimeoutAt =
-    runtime.gameMode === "opening" ? now + OPENING_SYNC_FALLBACK_TIMEOUT_MS : null;
+    runtime.gameMode === "opening" ? now + openingSyncFallbackTimeoutMs : null;
   const round = runtime.rounds[runtime.currentRound];
   if (round) {
     round.mediaStartAt = null;
@@ -1539,6 +1584,7 @@ function moveRuntimeToNextRoundOrFinish(runtime: RuntimeGame, now: number): void
     runtime.frameLoadedUserIds.clear();
     runtime.openingSyncTimeoutAt = null;
     runtime.openingLoadedUserIds.clear();
+    runtime.roundResultsSavingRound = null;
     return;
   }
 
@@ -1549,6 +1595,7 @@ function moveRuntimeToNextRoundOrFinish(runtime: RuntimeGame, now: number): void
   runtime.revealUntilAt = null;
   runtime.responses = {};
   runtime.revealResponses = {};
+  runtime.roundResultsSavingRound = null;
   initRuntimeRoundSyncWindow(runtime, now);
 }
 
@@ -1606,16 +1653,16 @@ function tryActivateOpeningMedia(runtime: RuntimeGame, now: number): boolean {
     runtime.openingSyncTimeoutAt !== null && now >= runtime.openingSyncTimeoutAt;
   if (!allLoaded && !timeoutReached) return false;
 
-  round.mediaStartAt = now + OPENING_SYNC_SCHEDULE_LEAD_MS;
+  const scheduleLeadMs =
+    runtime.currentRound === 0
+      ? OPENING_SYNC_FIRST_ROUND_SCHEDULE_LEAD_MS
+      : OPENING_SYNC_SCHEDULE_LEAD_MS;
+  round.mediaStartAt = now + scheduleLeadMs;
   runtime.openingSyncTimeoutAt = null;
   return true;
 }
 
-async function applyMissedRoundAnswers(
-  roomId: string,
-  runtime: RuntimeGame,
-  now: number
-): Promise<void> {
+function applyMissedRoundAnswers(runtime: RuntimeGame, now: number): void {
   const round = runtime.rounds[runtime.currentRound];
   if (!round) return;
 
@@ -1633,9 +1680,21 @@ async function applyMissedRoundAnswers(
       isCorrect: false,
     };
   }
+}
+
+async function persistRoundResults(
+  roomId: string,
+  runtime: RuntimeGame,
+  roundIndex: number
+): Promise<void> {
+  const round = runtime.rounds[roundIndex];
+  if (!round) return;
 
   const dbOps: Prisma.PrismaPromise<unknown>[] = [];
-  for (const userId of missingUserIds) {
+  for (const userId of runtime.playerIds) {
+    const answer = runtime.responses[userId];
+    if (!answer) continue;
+
     dbOps.push(
       prisma.roomMember.updateMany({
         where: {
@@ -1644,7 +1703,9 @@ async function applyMissedRoundAnswers(
         },
         data: {
           answered: { increment: 1 },
-          totalAnswerMs: { increment: elapsedMs },
+          correct: { increment: answer.isCorrect ? 1 : 0 },
+          score: { increment: answer.isCorrect ? 1 : 0 },
+          totalAnswerMs: { increment: answer.elapsedMs },
         },
       })
     );
@@ -1653,18 +1714,42 @@ async function applyMissedRoundAnswers(
         data: {
           roomId,
           userId,
-          roundIndex: runtime.currentRound,
+          roundIndex,
           questionId: round.questionId,
-          selectedAnimeId: timeoutAnimeId,
+          selectedAnimeId: answer.animeId,
           correctAnimeId: round.correctAnimeId,
-          isCorrect: false,
-          elapsedMs,
+          isCorrect: answer.isCorrect,
+          elapsedMs: answer.elapsedMs,
         },
       })
     );
   }
+
   if (dbOps.length > 0) {
     await prisma.$transaction(dbOps);
+  }
+}
+
+async function tryMoveRuntimeToReveal(
+  roomId: string,
+  runtime: RuntimeGame,
+  now: number
+): Promise<boolean> {
+  const roundIndex = runtime.currentRound;
+  if (runtime.roundResultsSavingRound === roundIndex) {
+    return false;
+  }
+  runtime.roundResultsSavingRound = roundIndex;
+
+  try {
+    await persistRoundResults(roomId, runtime, roundIndex);
+    moveRuntimeToReveal(runtime, now);
+    markRoomActivity(roomId, now);
+    return true;
+  } finally {
+    if (runtime.roundResultsSavingRound === roundIndex) {
+      runtime.roundResultsSavingRound = null;
+    }
   }
 }
 
@@ -1717,9 +1802,7 @@ async function applyRuntimeProgress(
     const required = Math.ceil(playerCount / 2);
 
     if (playerCount > 0 && answeredCount >= playerCount) {
-      moveRuntimeToReveal(runtime, now);
-      markRoomActivity(roomId, now);
-      return true;
+      return tryMoveRuntimeToReveal(roomId, runtime, now);
     }
 
     if (answeredCount >= required && answeredCount < playerCount) {
@@ -1731,10 +1814,8 @@ async function applyRuntimeProgress(
     }
 
     if (runtime.answerDeadlineAt !== null && now >= runtime.answerDeadlineAt) {
-      await applyMissedRoundAnswers(roomId, runtime, now);
-      moveRuntimeToReveal(runtime, now);
-      markRoomActivity(roomId, now);
-      return true;
+      applyMissedRoundAnswers(runtime, now);
+      return tryMoveRuntimeToReveal(roomId, runtime, now);
     }
     return false;
   }
@@ -2646,10 +2727,36 @@ async function bootstrap(): Promise<void> {
       }
 
       try {
-        const mediaBuffer = await readFile(fileEntry.absolutePath);
+        const fileStat = await stat(fileEntry.absolutePath);
+        const fileSize = fileStat.size;
+        const rawRange = request.headers.range;
+        const rangeHeader = Array.isArray(rawRange) ? rawRange[0] : rawRange;
         reply.header("cache-control", "public, max-age=31536000, immutable");
+        reply.header("accept-ranges", "bytes");
         reply.type(fileEntry.mimeType);
-        return reply.send(mediaBuffer);
+
+        if (typeof rangeHeader === "string" && rangeHeader.trim().length > 0) {
+          const range = parseHttpByteRange(rangeHeader, fileSize);
+          if (!range) {
+            reply.status(416);
+            reply.header("content-range", `bytes */${fileSize}`);
+            return reply.send();
+          }
+
+          const contentLength = range.end - range.start + 1;
+          reply.status(206);
+          reply.header("content-range", `bytes ${range.start}-${range.end}/${fileSize}`);
+          reply.header("content-length", String(contentLength));
+          return reply.send(
+            createReadStream(fileEntry.absolutePath, {
+              start: range.start,
+              end: range.end,
+            })
+          );
+        }
+
+        reply.header("content-length", String(fileSize));
+        return reply.send(createReadStream(fileEntry.absolutePath));
       } catch {
         reply.status(404);
         return reply.send();
@@ -3621,6 +3728,7 @@ async function bootstrap(): Promise<void> {
         revealUntilAt: null,
         responses: {},
         revealResponses: {},
+        roundResultsSavingRound: null,
         finishedAt: null,
         isPaused: false,
         pauseUntilAt: null,
@@ -3704,34 +3812,6 @@ async function bootstrap(): Promise<void> {
         elapsedMs,
         isCorrect,
       };
-
-      await prisma.roomMember.update({
-        where: {
-          roomId_userId: {
-            roomId: room.id,
-            userId: request.authUser!.id,
-          },
-        },
-        data: {
-          answered: { increment: 1 },
-          correct: { increment: isCorrect ? 1 : 0 },
-          score: { increment: isCorrect ? 1 : 0 },
-          totalAnswerMs: { increment: elapsedMs },
-        },
-      });
-
-      await prisma.gameAnswer.create({
-        data: {
-          roomId: room.id,
-          userId: request.authUser!.id,
-          roundIndex: runtime.currentRound,
-          questionId: round.questionId,
-          selectedAnimeId: animeId,
-          correctAnimeId: round.correctAnimeId,
-          isCorrect,
-          elapsedMs,
-        },
-      });
 
       markRoomActivity(room.id, now);
       await applyRuntimeProgress(room.id, runtime, now);
@@ -3831,3 +3911,8 @@ void bootstrap().catch(async (error) => {
   await prisma.$disconnect();
   process.exit(1);
 });
+
+
+
+
+

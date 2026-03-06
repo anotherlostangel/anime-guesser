@@ -1,4 +1,4 @@
-﻿import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Anime, Question } from "../lib/data";
 import Header from "./Header";
 import OptionButtons from "./OptionButtons";
@@ -163,6 +163,11 @@ export default function Game({
       setSelectedId(animeId);
       setShowResult(true);
 
+      if (quickFrameMode && frameStatus === "ready" && frameSrc !== null) {
+        clearFrameAutoHide();
+        setIsFrameHidden(false);
+      }
+
       if (isCorrectAnswerId(animeId, question.correctAnimeId)) {
         addSeenId(question.id);
       }
@@ -186,7 +191,7 @@ export default function Game({
         })
       );
     },
-    [animeById, question, showResult]
+    [animeById, clearFrameAutoHide, frameSrc, frameStatus, question, quickFrameMode, showResult]
   );
 
   const handleSelect = useCallback(
