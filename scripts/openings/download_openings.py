@@ -409,10 +409,10 @@ def main() -> None:
     previous_header, previous_entries = load_openings_meta(meta_path)
     previous_by_id = {str(item.get("id")): item for item in previous_entries if item.get("id")}
 
+    # Keep previous metadata entries for targeted updates.
     entry_map: Dict[str, Dict[str, Any]] = {
         entry_id: dict(value)
         for entry_id, value in previous_by_id.items()
-        if entry_id in active_entry_ids
     }
     unresolved_titles_by_mal: Dict[int, Dict[str, Any]] = {}
     for value in entry_map.values():
@@ -502,9 +502,9 @@ def main() -> None:
             },
         )
         progress_items: Dict[str, Dict[str, Any]] = {}
-        for entry in entry_map.values():
-            entry_id = str(entry.get("id") or "")
-            if not entry_id:
+        for entry_id in sorted(active_entry_ids):
+            entry = entry_map.get(entry_id)
+            if not entry:
                 continue
             progress_items[entry_id] = {
                 "status": str(entry.get("status") or ""),
