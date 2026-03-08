@@ -1,6 +1,19 @@
+import { Buffer } from "node:buffer";
+import type { Agent } from "node:http";
+import { createRequire } from "node:module";
+import { request as httpsRequest } from "node:https";
+
 const THEMES_MOE_API_BASE = "https://themes.moe/api";
 const API_TIMEOUT_MS = 7000;
 const RETRY_ATTEMPTS = 3;
+const DEFAULT_THEMES_MOE_PROXY = "socks5h://127.0.0.1:1080";
+const THEMES_MOE_PROXY =
+  process.env.THEMES_MOE_PROXY_URL?.trim() ||
+  process.env.ALL_PROXY?.trim() ||
+  DEFAULT_THEMES_MOE_PROXY;
+const require = createRequire(import.meta.url);
+
+let themesMoeProxyAgent: Agent | null | undefined;
 
 type ProxyResult = {
   status: number;
@@ -21,11 +34,106 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function getThemesMoeProxyAgent(): Agent | undefined {
+  if (themesMoeProxyAgent !== undefined) {
+    return themesMoeProxyAgent ?? undefined;
+  }
+
+  try {
+    const { SocksProxyAgent } = require("socks-proxy-agent") as {
+      SocksProxyAgent: new (proxyUrl: string) => Agent;
+    };
+    themesMoeProxyAgent = new SocksProxyAgent(THEMES_MOE_PROXY);
+  } catch {
+    themesMoeProxyAgent = null;
+  }
+
+  return themesMoeProxyAgent ?? undefined;
+}
+
+function fetchViaProxy(
+  url: string,
+  options: RequestInit,
+  timeoutMs: number,
+  proxyAgent: Agent
+): Promise<Response | null> {
+  return new Promise((resolve) => {
+    const requestHeaders: Record<string, string> = {};
+    const headers = new Headers(options.headers ?? {});
+    headers.forEach((value, key) => {
+      requestHeaders[key] = value;
+    });
+
+    const request = httpsRequest(
+      url,
+      {
+        method: options.method ?? "GET",
+        headers: requestHeaders,
+        agent: proxyAgent,
+      },
+      (response) => {
+        const chunks: Buffer[] = [];
+
+        response.on("data", (chunk) => {
+          if (Buffer.isBuffer(chunk)) {
+            chunks.push(chunk);
+          } else if (typeof chunk === "string") {
+            chunks.push(Buffer.from(chunk));
+          }
+        });
+
+        response.on("end", () => {
+          const responseHeaders = new Headers();
+          for (const [key, value] of Object.entries(response.headers)) {
+            if (typeof value === "undefined") continue;
+            if (Array.isArray(value)) {
+              responseHeaders.set(key, value.join(", "));
+            } else {
+              responseHeaders.set(key, String(value));
+            }
+          }
+
+          resolve(
+            new Response(Buffer.concat(chunks), {
+              status: response.statusCode ?? 502,
+              headers: responseHeaders,
+            })
+          );
+        });
+      }
+    );
+
+    request.on("error", () => {
+      resolve(null);
+    });
+
+    request.setTimeout(timeoutMs, () => {
+      request.destroy(new Error("timeout"));
+    });
+
+    const requestBody = options.body;
+    if (
+      typeof requestBody === "string" ||
+      Buffer.isBuffer(requestBody) ||
+      requestBody instanceof Uint8Array
+    ) {
+      request.write(requestBody);
+    }
+
+    request.end();
+  });
+}
+
 async function fetchWithTimeout(
   url: string,
   options: RequestInit,
   timeoutMs: number
 ): Promise<Response | null> {
+  const proxyAgent = getThemesMoeProxyAgent();
+  if (proxyAgent) {
+    return fetchViaProxy(url, options, timeoutMs, proxyAgent);
+  }
+
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
