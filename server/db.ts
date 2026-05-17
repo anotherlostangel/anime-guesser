@@ -3,6 +3,8 @@ import { PrismaClient } from "@prisma/client";
 declare global {
   // eslint-disable-next-line no-var
   var __afg_prisma: PrismaClient | undefined;
+  // eslint-disable-next-line no-var
+  var __afg_prisma_pragmas_applied: boolean | undefined;
 }
 
 export const prisma =
@@ -13,4 +15,14 @@ export const prisma =
 
 if (process.env.NODE_ENV !== "production") {
   globalThis.__afg_prisma = prisma;
+}
+
+export async function applySqlitePragmas(): Promise<void> {
+  if (globalThis.__afg_prisma_pragmas_applied) return;
+  globalThis.__afg_prisma_pragmas_applied = true;
+  // WAL даёт читающие транзакции параллельно с пишущими; NORMAL
+  // безопасен для подобной нагрузки (sync на checkpoint, не на каждую запись).
+  await prisma.$queryRawUnsafe("PRAGMA journal_mode=WAL");
+  await prisma.$queryRawUnsafe("PRAGMA synchronous=NORMAL");
+  await prisma.$queryRawUnsafe("PRAGMA busy_timeout=5000");
 }

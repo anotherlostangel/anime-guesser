@@ -35,6 +35,26 @@ function intEnv(name: string, fallback: number): number {
   return parsed;
 }
 
+function boolEnv(name: string, fallback: boolean): boolean {
+  const raw = process.env[name];
+  if (raw === undefined) return fallback;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "1" || normalized === "true" || normalized === "yes" || normalized === "on") {
+    return true;
+  }
+  if (normalized === "0" || normalized === "false" || normalized === "no" || normalized === "off" || normalized === "") {
+    return false;
+  }
+  return fallback;
+}
+
+function normalizeAccelPrefix(value: string, fallback: string): string {
+  const raw = (value ?? "").trim();
+  const candidate = raw.length > 0 ? raw : fallback;
+  const withLeadingSlash = candidate.startsWith("/") ? candidate : `/${candidate}`;
+  return withLeadingSlash.endsWith("/") ? withLeadingSlash : `${withLeadingSlash}/`;
+}
+
 loadEnvFile();
 
 export const SERVER_PORT = intEnv("SERVER_PORT", 3001);
@@ -48,3 +68,13 @@ export const COOKIE_NAME = "afg_token";
 
 export const LOGIN_RATE_LIMIT_MAX = 10;
 export const LOGIN_RATE_LIMIT_WINDOW_SEC = 15 * 60;
+
+export const STATIC_ACCEL_REDIRECT_ENABLED = boolEnv("STATIC_ACCEL_REDIRECT", false);
+export const STATIC_ACCEL_FRAMES_PREFIX = normalizeAccelPrefix(
+  process.env.STATIC_ACCEL_FRAMES_PREFIX ?? "",
+  "/_internal/frames/"
+);
+export const STATIC_ACCEL_OPENINGS_PREFIX = normalizeAccelPrefix(
+  process.env.STATIC_ACCEL_OPENINGS_PREFIX ?? "",
+  "/_internal/openings/"
+);

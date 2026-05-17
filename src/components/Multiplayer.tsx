@@ -57,7 +57,6 @@ type MultiplayerProps = {
   user: AuthUser;
   frameAnime: Anime[];
   openingAnime: Anime[];
-  defaultMode?: MultiplayerGameMode;
   onBack: () => void;
   onLogout: () => void;
   onUserUpdated: (user: AuthUser) => void;
@@ -88,15 +87,6 @@ function displayLogin(user: { login: string | null; nickname: string }): string 
   if (nickname.length > 0) return nickname;
   return i18n.multiplayer.loginFallback;
 }
-
-function parseModeFromSearch(search: string): MultiplayerGameMode | null {
-  const params = new URLSearchParams(search);
-  const value = params.get("mode")?.trim().toLowerCase();
-  if (value === "opening") return "opening";
-  if (value === "frame") return "frame";
-  return null;
-}
-
 
 type OpeningVideoFrameStats = {
   totalFrames: number | null;
@@ -185,7 +175,6 @@ export default function Multiplayer({
   user,
   frameAnime,
   openingAnime,
-  defaultMode = "frame",
   onBack,
   onLogout,
   onUserUpdated,
@@ -201,16 +190,9 @@ export default function Multiplayer({
   const [showJoinForm, setShowJoinForm] = useState(false);
   const [playerSearch, setPlayerSearch] = useState("");
   const [onlinePlayers, setOnlinePlayers] = useState<OnlinePlayer[]>([]);
-  const [selectedMode, setSelectedMode] = useState<MultiplayerGameMode>(() => {
-    if (typeof window !== "undefined") {
-      return parseModeFromSearch(window.location.search) ?? defaultMode;
-    }
-    return defaultMode;
-  });
-
   const inviteQueryHandledRef = useRef(false);
   const myRoom = useMemo(() => findMyRoom(snapshot, user.id), [snapshot, user.id]);
-  const effectiveMode: MultiplayerGameMode = myRoom?.settings.gameMode ?? selectedMode;
+  const effectiveMode: MultiplayerGameMode = myRoom?.settings.gameMode ?? "frame";
   const activeAnime = effectiveMode === "opening" ? openingAnime : frameAnime;
 
   const animeById = useMemo(() => {
@@ -233,14 +215,6 @@ export default function Multiplayer({
   );
 
   useEffect(() => subscribeMultiplayerState(setSnapshot), []);
-
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    if (myRoom) return;
-    const modeFromSearch = parseModeFromSearch(window.location.search);
-    if (!modeFromSearch) return;
-    setSelectedMode(modeFromSearch);
-  }, [myRoom]);
 
   useEffect(() => {
     setFeedback((prev) => clearStaleMultiplayerFeedback(prev, feedbackScopeKey));
@@ -372,7 +346,7 @@ export default function Multiplayer({
         owner: user,
         answerTimerSec: DEFAULT_ANSWER_TIMER,
         revealTimerSec: DEFAULT_REVEAL_TIMER,
-        gameMode: selectedMode,
+        gameMode: "frame",
         quickFrameMode: false,
         quickFrameDurationMs: QUICK_FRAME_DEFAULT_DURATION_MS,
         withVideo: false,
@@ -386,6 +360,28 @@ export default function Multiplayer({
       return;
     }
     setFeedback(null);
+  }
+
+  function handleRoomModeChange(room: MultiplayerRoom, gameMode: MultiplayerGameMode) {
+    if (room.settings.gameMode === gameMode) return;
+    void runAction(() =>
+      updateRoomTimers({
+        roomId: room.id,
+        ownerUserId: user.id,
+        answerTimerSec: room.settings.answerTimerSec,
+        revealTimerSec: room.settings.revealTimerSec,
+        gameMode,
+        quickFrameMode: room.settings.quickFrameMode,
+        quickFrameDurationMs: room.settings.quickFrameDurationMs,
+        withVideo: room.settings.withVideo,
+        videoSound: room.settings.videoSound,
+        clipStartMode: room.settings.clipStartMode,
+        clipDurationSec: room.settings.clipDurationSec,
+        questionLimit: room.settings.questionLimit,
+        // selectedAnimeIds сознательно НЕ передаём: бэк, увидев смену gameMode,
+        // сам сбрасывает выбор на весь пул нового режима.
+      })
+    );
   }
 
   async function handleJoinByCode() {
@@ -670,22 +666,6 @@ export default function Multiplayer({
           <>
             <div className="multiplayer__entry">
               <h2 className="multiplayer__title">{t.roomActionsTitle}</h2>
-              <div className="multiplayer__actions">
-                <button
-                  type="button"
-                  className={selectedMode === "frame" ? "chip chip--active" : "chip"}
-                  onClick={() => setSelectedMode("frame")}
-                >
-                  Кадры
-                </button>
-                <button
-                  type="button"
-                  className={selectedMode === "opening" ? "chip chip--active" : "chip"}
-                  onClick={() => setSelectedMode("opening")}
-                >
-                  Опенинги
-                </button>
-              </div>
               <div className="multiplayer__entry-actions">
                 <button
                   type="button"
@@ -803,6 +783,7 @@ export default function Multiplayer({
                 clipDurationSec
               )
             }
+            onModeChange={(gameMode) => handleRoomModeChange(myRoom, gameMode)}
             knownProfiles={onlinePlayers}
             playerSearch={playerSearch}
             setPlayerSearch={setPlayerSearch}
@@ -855,6 +836,7 @@ type LobbyViewProps = {
     clipStartMode?: "from_start" | "random",
     clipDurationSec?: number
   ) => void;
+  onModeChange: (gameMode: MultiplayerGameMode) => void;
 };
 
 function LobbyView({
@@ -875,6 +857,7 @@ function LobbyView({
   onTransferOwner,
   onInvitePlayer,
   onSettingsChange,
+  onModeChange,
 }: LobbyViewProps) {
   const invitePath = isOwner && room.invite ? buildInvitePath(room) : null;
 
@@ -1038,6 +1021,32 @@ function LobbyView({
       <div className="multiplayer__card">
         <div className="menu__label">{i18n.multiplayer.roomTimersLabel}</div>
         <div className="multiplayer__timer-grid">
+          <div className="multiplayer__timer-item">
+            <span className="multiplayer__timer-label">Режим игры</span>
+            <div className="multiplayer__actions">
+              <button
+                type="button"
+                className={
+                  room.settings.gameMode === "frame" ? "chip chip--active" : "chip"
+                }
+                onClick={() => onModeChange("frame")}
+                disabled={!isOwner || room.settings.gameMode === "frame"}
+              >
+                Кадры
+              </button>
+              <button
+                type="button"
+                className={
+                  room.settings.gameMode === "opening" ? "chip chip--active" : "chip"
+                }
+                onClick={() => onModeChange("opening")}
+                disabled={!isOwner || room.settings.gameMode === "opening"}
+              >
+                Опенинги
+              </button>
+            </div>
+          </div>
+
           <div className="multiplayer__timer-item">
             <label className="multiplayer__timer-label">
               <span>{i18n.multiplayer.answerTimerLabel}</span>

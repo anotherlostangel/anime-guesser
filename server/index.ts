@@ -7,6 +7,7 @@ import { Server as SocketIOServer, type Socket } from "socket.io";
 import { createReadStream } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { extname, isAbsolute, relative, resolve } from "node:path";
+import { createHash } from "node:crypto";
 import {
   authRules,
   hashPassword,
@@ -27,8 +28,11 @@ import {
   OWNER_RECONNECT_GRACE_SEC,
   ROOM_MAX_PLAYERS,
   SERVER_PORT,
+  STATIC_ACCEL_FRAMES_PREFIX,
+  STATIC_ACCEL_OPENINGS_PREFIX,
+  STATIC_ACCEL_REDIRECT_ENABLED,
 } from "./config";
-import { prisma } from "./db";
+import { applySqlitePragmas, prisma } from "./db";
 import { loadDataset, type Dataset } from "./dataset";
 import {
   loadOpeningDataset,
@@ -291,6 +295,8 @@ let publicDatasetQuestions: SafePublicQuestion[] = [];
 let frameFilesByQuestionId = new Map<string, FrameFileEntry>();
 let openingMediaByQuestionId = new Map<string, OpeningMediaEntry>();
 
+let cachedDatasetResponse: { body: Buffer; etag: string } | null = null;
+
 let tickLocked = false;
 let lastInactivitySweepAt = 0;
 let lastPresenceSweepAt = 0;
@@ -453,6 +459,16 @@ function buildSafeOpeningMediaUrl(
   return `/api/opening-media/${mediaType}/${encodeURIComponent(questionId)}`;
 }
 
+function buildAccelRedirectPath(prefix: string, root: string, absolutePath: string): string | null {
+  const rel = relative(root, absolutePath);
+  if (!rel || rel.startsWith("..") || isAbsolute(rel)) return null;
+  const encoded = rel
+    .split("/")
+    .map((segment) => encodeURIComponent(segment))
+    .join("/");
+  return `${prefix}${encoded}`;
+}
+
 function rebuildSafeQuestionAccessState(): void {
   const byIndex: Array<SafePublicQuestion | null> = Array(dataset.questions.length).fill(null);
   const publicQuestions: SafePublicQuestion[] = [];
@@ -493,6 +509,29 @@ function rebuildSafeQuestionAccessState(): void {
   safeQuestionsByIndex = byIndex;
   publicDatasetQuestions = publicQuestions;
   frameFilesByQuestionId = frameFiles;
+
+  // Компактный формат для /api/dataset:
+  //   questions: [[questionId, animeIndex], ...]
+  // image-URL клиент восстанавливает сам как `/api/frame/${id}`;
+  // correctAnimeId — берётся как anime[animeIndex].id.
+  const animeIndexById = new Map<string, number>();
+  dataset.anime.forEach((item, idx) => animeIndexById.set(item.id, idx));
+  const compactQuestions: Array<[string, number]> = publicQuestions.map((q) => {
+    const idx = animeIndexById.get(q.correctAnimeId);
+    if (idx === undefined) {
+      throw new Error(`Unknown correctAnimeId in dataset: ${q.correctAnimeId}`);
+    }
+    return [q.id, idx];
+  });
+  const body = Buffer.from(
+    JSON.stringify({
+      format: "compact-v1",
+      anime: dataset.anime,
+      questions: compactQuestions,
+    })
+  );
+  const etag = `"${createHash("sha1").update(body).digest("hex")}"`;
+  cachedDatasetResponse = { body, etag };
 }
 
 function rebuildSafeOpeningMediaAccessState(): void {
@@ -2435,6 +2474,7 @@ function tokenFromSocket(socket: Socket<never, never, never, SocketData>): strin
 }
 
 async function bootstrap(): Promise<void> {
+  await applySqlitePragmas();
   [dataset, openingDataset] = await Promise.all([
     loadDataset(),
     loadOpeningDataset(),
@@ -2555,10 +2595,29 @@ async function bootstrap(): Promise<void> {
 
   app.get("/api/health", async () => ({ ok: true }));
 
-  app.get("/api/dataset", async () => ({
-    anime: dataset.anime,
-    questions: publicDatasetQuestions,
-  }));
+  app.get("/api/dataset", async (request, reply) => {
+    const cached = cachedDatasetResponse;
+    if (!cached) {
+      reply.status(503);
+      return reply.send({ error: "Dataset not ready" });
+    }
+    const ifNoneMatchHeader = request.headers["if-none-match"];
+    const ifNoneMatch =
+      typeof ifNoneMatchHeader === "string" ? ifNoneMatchHeader.trim() : "";
+    // nginx после gzip превращает strong ETag в weak (W/"..."), поэтому
+    // сравниваем по содержимому, игнорируя W/-префикс с обеих сторон.
+    const stripWeak = (value: string): string =>
+      value.startsWith("W/") ? value.slice(2) : value;
+    if (ifNoneMatch && stripWeak(ifNoneMatch) === stripWeak(cached.etag)) {
+      reply.status(304);
+      reply.header("etag", cached.etag);
+      return reply.send();
+    }
+    reply.type("application/json; charset=utf-8");
+    reply.header("etag", cached.etag);
+    reply.header("cache-control", "public, max-age=60, must-revalidate");
+    return reply.send(cached.body);
+  });
 
   app.get(
     "/api/animethemes",
@@ -2691,6 +2750,19 @@ async function bootstrap(): Promise<void> {
       return reply.send();
     }
 
+    if (STATIC_ACCEL_REDIRECT_ENABLED) {
+      const accelPath = buildAccelRedirectPath(
+        STATIC_ACCEL_FRAMES_PREFIX,
+        FRAME_FILES_ROOT,
+        frameEntry.absolutePath
+      );
+      if (accelPath) {
+        reply.header("cache-control", "public, max-age=31536000, immutable");
+        reply.header("x-accel-redirect", accelPath);
+        return reply.send();
+      }
+    }
+
     try {
       const imageBuffer = await readFile(frameEntry.absolutePath);
       reply.header("cache-control", "public, max-age=31536000, immutable");
@@ -2724,6 +2796,19 @@ async function bootstrap(): Promise<void> {
       if (!fileEntry) {
         reply.status(404);
         return reply.send();
+      }
+
+      if (STATIC_ACCEL_REDIRECT_ENABLED) {
+        const accelPath = buildAccelRedirectPath(
+          STATIC_ACCEL_OPENINGS_PREFIX,
+          OPENING_FILES_ROOT,
+          fileEntry.absolutePath
+        );
+        if (accelPath) {
+          reply.header("cache-control", "public, max-age=31536000, immutable");
+          reply.header("x-accel-redirect", accelPath);
+          return reply.send();
+        }
       }
 
       try {
@@ -3889,7 +3974,7 @@ async function bootstrap(): Promise<void> {
     void tickRoomRuntimes().catch((error) => {
       app.log.error(error);
     });
-  }, 250);
+  }, 500);
 
   app.addHook("onClose", async () => {
     clearInterval(tick);

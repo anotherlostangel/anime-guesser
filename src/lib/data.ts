@@ -57,9 +57,43 @@ async function fetchJson<T>(url: string): Promise<T> {
   }
 }
 
+type CompactDatasetV1 = {
+  format: "compact-v1";
+  anime: Anime[];
+  questions: Array<[string, number]>;
+};
+
+function isCompactDatasetV1(value: unknown): value is CompactDatasetV1 {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    (value as { format?: unknown }).format === "compact-v1"
+  );
+}
+
+function expandCompactDataset(compact: CompactDatasetV1): Dataset {
+  const anime = Array.isArray(compact.anime) ? compact.anime : [];
+  const questions: Question[] = [];
+  for (const entry of compact.questions) {
+    if (!Array.isArray(entry) || entry.length < 2) continue;
+    const [id, animeIdx] = entry;
+    if (typeof id !== "string" || typeof animeIdx !== "number") continue;
+    const animeEntry = anime[animeIdx];
+    if (!animeEntry) continue;
+    questions.push({
+      id,
+      image: `/api/frame/${id}`,
+      correctAnimeId: animeEntry.id,
+    });
+  }
+  return { anime, questions };
+}
+
 export function loadDataset(): Promise<Dataset> {
   if (!cached) {
-    cached = fetchJson<Dataset>("/api/dataset");
+    cached = fetchJson<Dataset | CompactDatasetV1>("/api/dataset").then((raw) =>
+      isCompactDatasetV1(raw) ? expandCompactDataset(raw) : (raw as Dataset)
+    );
   }
   return cached;
 }

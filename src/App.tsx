@@ -477,7 +477,6 @@ export default function App() {
               user={authSession.user}
               frameAnime={dataset.anime}
               openingAnime={openingMultiplayerAnime}
-              defaultMode={routePath === "/multiplayer/opening" ? "opening" : "frame"}
               onBack={() => navigate("/")}
               onLogout={handleLogout}
               onUserUpdated={handleUserUpdated}
