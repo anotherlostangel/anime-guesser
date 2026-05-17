@@ -515,6 +515,7 @@ export default function Game({
             answered={answered}
             accuracy={accuracy}
             sessionLength={activeSessionLength}
+            streak={streak}
           />
           <button
             type="button"

@@ -138,6 +138,7 @@ type RuntimeGame = {
   openingSyncTimeoutAt: number | null;
   openingLoadedUserIds: Set<string>;
   firstCorrectByUser: Record<string, number>;
+  streakByUser: Record<string, number>;
   seed: number;
   rounds: RuntimeRound[];
   currentRound: number;
@@ -166,6 +167,7 @@ type SnapshotPlayer = {
   answered: number;
   correct: number;
   firstCorrect: number;
+  streak: number;
   totalAnswerMs: number;
 };
 
@@ -1007,6 +1009,7 @@ function roomSnapshot(
   const runtime = runtimeGames.get(room.id) ?? null;
   const roomSettings = parseRoomGameplaySettings(room.selectedAnimeIds);
   const firstCorrectByUser = runtime?.firstCorrectByUser ?? {};
+  const streakByUser = runtime?.streakByUser ?? {};
   const kickedByInviteVersion: Record<string, number> = {};
   const invite = redactRoomInviteForViewer(
     {
@@ -1085,6 +1088,7 @@ function roomSnapshot(
         answered: member.answered,
         correct: member.correct,
         firstCorrect: firstCorrectByUser[member.userId] ?? 0,
+        streak: streakByUser[member.userId] ?? 0,
         totalAnswerMs: member.totalAnswerMs,
       };
     }),
@@ -1227,6 +1231,9 @@ function refreshRuntimeFromRoom(room: RoomWithRelations): void {
   if (!runtime.firstCorrectByUser) {
     runtime.firstCorrectByUser = {};
   }
+  if (!runtime.streakByUser) {
+    runtime.streakByUser = {};
+  }
   if (!runtime.frameLoadedUserIds) {
     runtime.frameLoadedUserIds = new Set();
   }
@@ -1253,6 +1260,16 @@ function refreshRuntimeFromRoom(room: RoomWithRelations): void {
   for (const userId of runtime.playerIds) {
     if (runtime.firstCorrectByUser[userId] === undefined) {
       runtime.firstCorrectByUser[userId] = 0;
+    }
+  }
+  for (const userId of Object.keys(runtime.streakByUser)) {
+    if (!playerSet.has(userId)) {
+      delete runtime.streakByUser[userId];
+    }
+  }
+  for (const userId of runtime.playerIds) {
+    if (runtime.streakByUser[userId] === undefined) {
+      runtime.streakByUser[userId] = 0;
     }
   }
 
@@ -1732,6 +1749,12 @@ async function persistRoundResults(
   const dbOps: Prisma.PrismaPromise<unknown>[] = [];
   for (const userId of runtime.playerIds) {
     const answer = runtime.responses[userId];
+    // Стрик: верный ответ — инкремент, иначе (неверный или пропуск) — сброс.
+    if (answer && answer.isCorrect) {
+      runtime.streakByUser[userId] = (runtime.streakByUser[userId] ?? 0) + 1;
+    } else {
+      runtime.streakByUser[userId] = 0;
+    }
     if (!answer) continue;
 
     dbOps.push(
@@ -3802,6 +3825,9 @@ async function bootstrap(): Promise<void> {
         openingSyncTimeoutAt: null,
         openingLoadedUserIds: new Set<string>(),
         firstCorrectByUser: Object.fromEntries(
+          room.memberships.map((member) => [member.userId, 0])
+        ),
+        streakByUser: Object.fromEntries(
           room.memberships.map((member) => [member.userId, 0])
         ),
         seed: makeSeed(),

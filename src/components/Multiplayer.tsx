@@ -2075,6 +2075,7 @@ function GameView({
   const myScore = currentPlayer?.score ?? 0;
   const myAnswered = currentPlayer?.answered ?? 0;
   const myCorrect = currentPlayer?.correct ?? 0;
+  const myStreak = currentPlayer?.streak ?? 0;
   const myAccuracy =
     myAnswered > 0 ? Math.round((myCorrect / myAnswered) * 100) : 0;
   const pauseSecondsLeft =
@@ -2248,6 +2249,7 @@ function GameView({
             answered={myAnswered}
             accuracy={myAccuracy}
             sessionLength={game.rounds.length}
+            streak={myStreak}
           />
           <div className="multiplayer-game__round">
             <div>{interpolate(i18n.multiplayer.roundLabel, { round: game.currentRound + 1 })}</div>

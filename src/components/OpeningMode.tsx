@@ -841,6 +841,7 @@ function OpeningGame({
             answered={answered}
             accuracy={accuracy}
             sessionLength={sessionLength}
+            streak={stats.streak}
           />
           <div className="game__volume" aria-label="Громкость воспроизведения">
             <label htmlFor="opening-volume" className="game__volume-label">

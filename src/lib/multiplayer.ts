@@ -15,6 +15,7 @@ export type MultiplayerPlayer = {
   answered: number;
   correct: number;
   firstCorrect: number;
+  streak: number;
   totalAnswerMs: number;
 };
 
