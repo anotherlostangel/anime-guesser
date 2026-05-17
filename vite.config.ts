@@ -1,6 +1,7 @@
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import { compression } from "vite-plugin-compression2";
+import { VitePWA } from "vite-plugin-pwa";
 import { cpSync, existsSync, mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 
@@ -41,6 +42,61 @@ export default defineConfig({
       include: COMPRESS_EXTENSIONS,
       threshold: 1024,
       deleteOriginalAssets: false,
+    }),
+    VitePWA({
+      registerType: "autoUpdate",
+      includeAssets: ["data/anime.json", "openings/data/anime.json"],
+      manifest: {
+        name: "Anime Quiz Arena",
+        short_name: "AnimeQuiz",
+        description: "Угадывай аниме по кадрам и опенингам.",
+        theme_color: "#0d0d0d",
+        background_color: "#0d0d0d",
+        display: "standalone",
+        start_url: "/",
+        scope: "/",
+        icons: [],
+      },
+      workbox: {
+        // Не precache-им гигантские .br/.gz сейблинги и сам датасет вопросов.
+        globPatterns: ["**/*.{js,css,html,ico,svg,woff2}"],
+        globIgnores: ["**/*.gz", "**/*.br", "data/questions.json"],
+        // Сам index.html нужно всегда брать свежий (deploy меняет ссылки на чанки).
+        navigateFallback: "/index.html",
+        navigateFallbackDenylist: [/^\/api\//, /^\/socket\.io\//, /^\/_internal\//],
+        runtimeCaching: [
+          {
+            // Кадры — иммутабельные, можно держать в IndexedDB-кэше навсегда.
+            urlPattern: /\/api\/frame\/.+$/,
+            handler: "CacheFirst",
+            options: {
+              cacheName: "afg-frames",
+              expiration: { maxEntries: 1000, maxAgeSeconds: 60 * 60 * 24 * 30 },
+              cacheableResponse: { statuses: [0, 200] },
+            },
+          },
+          {
+            // Опенинги — Range-запросы, лучше StaleWhileRevalidate.
+            urlPattern: /\/api\/opening-media\/.+$/,
+            handler: "StaleWhileRevalidate",
+            options: {
+              cacheName: "afg-openings",
+              cacheableResponse: { statuses: [0, 200, 206] },
+              rangeRequests: true,
+            },
+          },
+          {
+            // Метаданные тайтлов и dataset — обновляем фоном, но
+            // показываем последние известные.
+            urlPattern: /\/(api\/dataset|data\/anime\.json|openings\/data\/anime\.json)$/,
+            handler: "StaleWhileRevalidate",
+            options: {
+              cacheName: "afg-meta",
+              cacheableResponse: { statuses: [0, 200] },
+            },
+          },
+        ],
+      },
     }),
   ],
   build: {

@@ -219,6 +219,22 @@ body {
   text-shadow: 0 4px 18px rgba(0, 0, 0, 0.6);
 }
 
+.game__frame-progress {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 100%;
+  height: 4px;
+  background: linear-gradient(90deg, #ff8a3d 0%, #ffb070 100%);
+  transform-origin: left center;
+  transform: scaleX(0);
+  pointer-events: none;
+  box-shadow: 0 -1px 6px rgba(255, 138, 61, 0.45);
+  /* transform обновляется каждый кадр RAF — transition сделает движение
+     визуально плавным даже на низком frame-rate. */
+  transition: transform 120ms linear;
+}
+
 .game__layout {
   --sidebar-width: clamp(140px, 14vw, 200px);
   --rail-width: clamp(28px, 3.5vw, 40px);
@@ -609,13 +625,28 @@ body {
   border-radius: var(--radius);
   padding: 14px 18px;
   display: flex;
-  gap: 0;
+  gap: 12px;
   align-items: center;
   cursor: pointer;
   text-align: left;
   height: 100%;
   min-width: 0;
   transition: border-color 0.2s ease, transform 0.2s ease, background 0.2s ease;
+}
+
+.option__hotkey {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  font-family: var(--mono-font, ui-monospace, monospace);
 }
 
 .option:hover:not(:disabled) {

@@ -539,6 +539,7 @@ function OpeningGame({
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [mediaRetryTick, setMediaRetryTick] = useState(0);
   const [isMediaPaused, setIsMediaPaused] = useState(false);
+  const [mediaProgress, setMediaProgress] = useState(0);
   const normalizedVolume = Math.max(0, Math.min(100, volumePercent)) / 100;
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -650,6 +651,24 @@ function OpeningGame({
     };
   }, [stopPlayback]);
 
+  useEffect(() => {
+    if (mediaStatus !== "ready" || !question) return;
+    let frameId = 0;
+    const useVideo = withVideo && Boolean(question.video);
+    const clipSeconds = Math.max(1, Math.min(60, clipDurationSec));
+    const tick = () => {
+      const mediaEl = useVideo ? videoRef.current : audioRef.current;
+      if (mediaEl) {
+        const elapsed = mediaEl.currentTime - clipStartSecRef.current;
+        const ratio = Math.max(0, Math.min(1, elapsed / clipSeconds));
+        setMediaProgress(ratio);
+      }
+      frameId = window.requestAnimationFrame(tick);
+    };
+    frameId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(frameId);
+  }, [mediaStatus, question?.id, withVideo, clipDurationSec]);
+
   // Prefetch следующего опенинга: создаём в памяти media-элемент с тем же
   // url, что Player откроет на следующем раунде. Браузер начнёт качать в
   // HTTP-кэш — когда придёт время играть, данные уже есть.
@@ -721,6 +740,7 @@ function OpeningGame({
     setMediaStatus("loading");
     setMediaError(null);
     setIsMediaPaused(false);
+    setMediaProgress(0);
     mediaEl.currentTime = 0;
     mediaEl.src = mediaSrc;
     mediaEl.preload = "auto";
@@ -982,6 +1002,13 @@ function OpeningGame({
               <div className="game__frame-pause-overlay" aria-hidden="true">
                 <span className="game__frame-pause-icon">▶</span>
               </div>
+            )}
+            {mediaStatus === "ready" && (
+              <div
+                className="game__frame-progress"
+                aria-hidden="true"
+                style={{ transform: `scaleX(${mediaProgress})` }}
+              />
             )}
             {mediaStatus === "error" && (
               <div className="game__frame-error" role="status">
