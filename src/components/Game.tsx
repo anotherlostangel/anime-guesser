@@ -426,13 +426,15 @@ export default function Game({
 
   useEffect(() => {
     if (!question) return;
-    const nextPos = safeDeckPos + 1;
-    if (nextPos >= deck.length) return;
-    const nextIndex = deck[nextPos];
-    const nextQuestion = questions[nextIndex];
-    if (!nextQuestion) return;
-    const img = new Image();
-    img.src = nextQuestion.image;
+    for (let lookahead = 1; lookahead <= 2; lookahead += 1) {
+      const pos = safeDeckPos + lookahead;
+      if (pos >= deck.length) break;
+      const nextIndex = deck[pos];
+      const nextQuestion = questions[nextIndex];
+      if (!nextQuestion) continue;
+      const img = new Image();
+      img.src = nextQuestion.image;
+    }
   }, [question?.id, safeDeckPos, deck, questions]);
 
   useEffect(() => {

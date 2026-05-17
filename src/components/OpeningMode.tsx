@@ -538,6 +538,7 @@ function OpeningGame({
   const [mediaStatus, setMediaStatus] = useState<"loading" | "ready" | "error">("loading");
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [mediaRetryTick, setMediaRetryTick] = useState(0);
+  const [isMediaPaused, setIsMediaPaused] = useState(false);
   const normalizedVolume = Math.max(0, Math.min(100, volumePercent)) / 100;
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -602,6 +603,24 @@ function OpeningGame({
     }
   }, [clearClipStopTimer]);
 
+  const toggleMediaPlayback = useCallback(() => {
+    if (mediaStatus !== "ready") return;
+    const useVideo = withVideo && Boolean(question?.video);
+    const mediaEl = useVideo ? videoRef.current : audioRef.current;
+    if (!mediaEl) return;
+    if (mediaEl.paused || mediaEl.ended) {
+      const playPromise = mediaEl.play();
+      if (playPromise && typeof playPromise.then === "function") {
+        void playPromise.catch(() => {});
+      }
+    } else {
+      // Пользователь поставил паузу — отменяем авто-стоп клипа,
+      // чтобы при возобновлении плеер не дёрнулся pause() мгновенно.
+      clearClipStopTimer();
+      mediaEl.pause();
+    }
+  }, [clearClipStopTimer, mediaStatus, question, withVideo]);
+
   const replayClip = useCallback(() => {
     if (!question) return;
     const useVideo = withVideo && Boolean(question.video);
@@ -630,6 +649,36 @@ function OpeningGame({
       stopPlayback();
     };
   }, [stopPlayback]);
+
+  // Prefetch следующего опенинга: создаём в памяти media-элемент с тем же
+  // url, что Player откроет на следующем раунде. Браузер начнёт качать в
+  // HTTP-кэш — когда придёт время играть, данные уже есть.
+  useEffect(() => {
+    if (!question) return;
+    const nextPos = safeDeckPos + 1;
+    if (nextPos >= deck.length) return;
+    const nextIndex = deck[nextPos];
+    const nextQuestion = questions[nextIndex];
+    if (!nextQuestion) return;
+    const useVideo = withVideo && Boolean(nextQuestion.video);
+    const src = useVideo ? nextQuestion.video : nextQuestion.audio;
+    if (!src) return;
+    const el = useVideo
+      ? document.createElement("video")
+      : document.createElement("audio");
+    el.preload = useVideo ? "metadata" : "auto";
+    el.muted = true;
+    el.src = src;
+    el.load();
+    return () => {
+      el.removeAttribute("src");
+      try {
+        el.load();
+      } catch {
+        // ignore
+      }
+    };
+  }, [question?.id, safeDeckPos, deck, questions, withVideo]);
 
   useEffect(() => {
     if (videoRef.current) {
@@ -671,6 +720,7 @@ function OpeningGame({
     let active = true;
     setMediaStatus("loading");
     setMediaError(null);
+    setIsMediaPaused(false);
     mediaEl.currentTime = 0;
     mediaEl.src = mediaSrc;
     mediaEl.preload = "auto";
@@ -715,14 +765,27 @@ function OpeningGame({
       setMediaError("Не удалось воспроизвести фрагмент.");
     };
 
+    const onPlay = () => {
+      if (!active) return;
+      setIsMediaPaused(false);
+    };
+    const onPause = () => {
+      if (!active) return;
+      setIsMediaPaused(true);
+    };
+
     mediaEl.addEventListener("loadedmetadata", onLoaded);
     mediaEl.addEventListener("error", onError);
+    mediaEl.addEventListener("play", onPlay);
+    mediaEl.addEventListener("pause", onPause);
     mediaEl.load();
 
     return () => {
       active = false;
       mediaEl.removeEventListener("loadedmetadata", onLoaded);
       mediaEl.removeEventListener("error", onError);
+      mediaEl.removeEventListener("play", onPlay);
+      mediaEl.removeEventListener("pause", onPause);
       mediaEl.pause();
       clearClipStopTimer();
     };
@@ -833,7 +896,7 @@ function OpeningGame({
   const showVideo = withVideo && Boolean(question.video);
 
   return (
-    <section className="game">
+    <section className="game game--opening">
       <div className="game__layout">
         <aside className="game__sidebar">
           <Header
@@ -875,7 +938,32 @@ function OpeningGame({
         </aside>
 
         <div className="game__main">
-          <div className="game__frame" aria-live="polite">
+          <div
+            className={`game__frame${
+              mediaStatus === "ready" ? " game__frame--clickable" : ""
+            }`}
+            aria-live="polite"
+            onClick={mediaStatus === "ready" ? toggleMediaPlayback : undefined}
+            role={mediaStatus === "ready" ? "button" : undefined}
+            tabIndex={mediaStatus === "ready" ? 0 : undefined}
+            onKeyDown={
+              mediaStatus === "ready"
+                ? (event) => {
+                    if (event.code === "Space" || event.key === "Enter") {
+                      event.preventDefault();
+                      toggleMediaPlayback();
+                    }
+                  }
+                : undefined
+            }
+            aria-label={
+              mediaStatus === "ready"
+                ? isMediaPaused
+                  ? "Возобновить воспроизведение"
+                  : "Поставить на паузу"
+                : undefined
+            }
+          >
             {showVideo && (
               <video
                 ref={videoRef}
@@ -888,6 +976,11 @@ function OpeningGame({
             {!showVideo && (
               <div className="game__frame-hidden" role="status">
                 Аудио-фрагмент опенинга
+              </div>
+            )}
+            {mediaStatus === "ready" && isMediaPaused && (
+              <div className="game__frame-pause-overlay" aria-hidden="true">
+                <span className="game__frame-pause-icon">▶</span>
               </div>
             )}
             {mediaStatus === "error" && (

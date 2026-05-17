@@ -1,4 +1,4 @@
-﻿<!doctype html>
+<!doctype html>
 <html lang="ru">
   <head>
     <meta charset="UTF-8" />
@@ -8,8 +8,30 @@
       name="description"
       content="Угадывай аниме по кадрам и опенингам: соло, мультиплеер и тир-лист."
     />
+    <style>
+      html, body { margin: 0; background: #0d0d0d; color: #eaeaea; }
+      #afg-boot {
+        position: fixed; inset: 0; display: flex; flex-direction: column;
+        align-items: center; justify-content: center; gap: 18px;
+        font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+        background: #0d0d0d; z-index: 9999;
+        transition: opacity 220ms ease;
+      }
+      #afg-boot.afg-boot--hide { opacity: 0; pointer-events: none; }
+      .afg-boot__spinner {
+        width: 44px; height: 44px; border-radius: 50%;
+        border: 3px solid #2a2a2a; border-top-color: #ff8a3d;
+        animation: afg-spin 0.85s linear infinite;
+      }
+      .afg-boot__label { font-size: 14px; color: #888; letter-spacing: 0.12em; text-transform: uppercase; }
+      @keyframes afg-spin { to { transform: rotate(360deg); } }
+    </style>
   </head>
   <body>
+    <div id="afg-boot" aria-label="Загрузка">
+      <div class="afg-boot__spinner" aria-hidden="true"></div>
+      <div class="afg-boot__label">Anime Quiz Arena</div>
+    </div>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

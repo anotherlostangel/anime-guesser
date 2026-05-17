@@ -95,11 +95,6 @@ type OpeningVideoFrameStats = {
   droppedFps: number | null;
 };
 
-type VideoWithFrameCounters = HTMLVideoElement & {
-  webkitDecodedFrameCount?: number;
-  webkitDroppedFrameCount?: number;
-};
-
 function parseDebugFlagValue(raw: string | null): boolean | null {
   if (raw === null) return null;
   const value = raw.trim().toLowerCase();
@@ -1634,8 +1629,9 @@ function GameView({
   );
   const [openingAudioReady, setOpeningAudioReady] = useState(false);
   const [openingVideoReady, setOpeningVideoReady] = useState(false);
-  const [openingVideoFrameStats, setOpeningVideoFrameStats] =
-    useState<OpeningVideoFrameStats | null>(null);
+  // Видео-метрики через `requestVideoFrameCallback` ещё не подключены;
+  // оставлен только источник для дебаг-блока (выводит "--", не падая).
+  const openingVideoFrameStats = null as OpeningVideoFrameStats | null;
   const openingStartedRoundRef = useRef<string | null>(null);
   const openingPreparedRoundRef = useRef<string | null>(null);
   const openingStopTimerRef = useRef<number | null>(null);
@@ -1971,7 +1967,7 @@ function GameView({
         ? Math.abs(audio.currentTime - targetSec)
         : 0;
       const videoDriftSec = video ? Math.abs(video.currentTime - targetSec) : 0;
-      const elapsedSinceStartMs = now - currentRound.mediaStartAt;
+      const elapsedSinceStartMs = now - (currentRound.mediaStartAt ?? now);
       const isSettleWindow =
         elapsedSinceStartMs >= 0 && elapsedSinceStartMs <= OPENING_SYNC_SETTLE_WINDOW_MS;
       const audioSeekThresholdSec = isSettleWindow

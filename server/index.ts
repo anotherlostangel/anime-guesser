@@ -21,6 +21,7 @@ import {
 } from "./auth";
 import {
   COOKIE_NAME,
+  CORS_ORIGIN,
   INVITE_TTL_MS,
   JWT_EXPIRES_USER_SEC,
   LOGIN_RATE_LIMIT_MAX,
@@ -1296,29 +1297,27 @@ function refreshRuntimeFromRoom(room: RoomWithRelations): void {
   }
 }
 
-async function invitedRoomsForUser(userId: string): Promise<SnapshotRoom[]> {
-  const memberships = await prisma.roomMember.findMany({
-    where: { userId },
-    select: { roomId: true },
-  });
-  const memberRoomIds = new Set(memberships.map((item) => item.roomId));
-
+async function invitedRoomsForUser(
+  userId: string,
+  excludeRoomId: string | null,
+  roomCache: Map<string, RoomWithRelations | null>
+): Promise<SnapshotRoom[]> {
   const invites = await prisma.roomDirectInvite.findMany({
     where: {
       userId,
-      room: {
-        status: RoomStatus.LOBBY,
-      },
+      room: { status: RoomStatus.LOBBY },
     },
-    select: {
-      roomId: true,
-    },
+    select: { roomId: true },
   });
 
   const rooms: SnapshotRoom[] = [];
   for (const invite of invites) {
-    if (memberRoomIds.has(invite.roomId)) continue;
-    const room = await findRoomById(invite.roomId);
+    if (excludeRoomId && invite.roomId === excludeRoomId) continue;
+    let room: RoomWithRelations | null | undefined = roomCache.get(invite.roomId);
+    if (room === undefined) {
+      room = await findRoomById(invite.roomId);
+      roomCache.set(invite.roomId, room);
+    }
     if (!room) continue;
     rooms.push(roomSnapshot(room, userId));
   }
@@ -1327,47 +1326,67 @@ async function invitedRoomsForUser(userId: string): Promise<SnapshotRoom[]> {
   return rooms;
 }
 
-async function userSyncPayload(userId: string): Promise<UserSyncPayload> {
-  const [room, invites] = await Promise.all([
-    findRoomByUserId(userId),
-    invitedRoomsForUser(userId),
-  ]);
+// `KnownRoom` варианты:
+//   undefined — комната пользователя неизвестна, нужно искать в БД (старое поведение);
+//   null      — известно, что у пользователя комнаты нет (например, после kick/leave);
+//   RoomWithRelations — переиспользуем уже загруженную комнату, без findRoomByUserId.
+type KnownRoom = RoomWithRelations | null | undefined;
 
-  return {
+async function emitUserSync(
+  userId: string,
+  knownRoom: KnownRoom = undefined,
+  roomCache: Map<string, RoomWithRelations | null> = new Map()
+): Promise<void> {
+  let userRoom: RoomWithRelations | null;
+  if (knownRoom !== undefined) {
+    userRoom = knownRoom;
+  } else {
+    userRoom = await findRoomByUserId(userId);
+  }
+  if (userRoom) roomCache.set(userRoom.id, userRoom);
+
+  const invites = await invitedRoomsForUser(userId, userRoom?.id ?? null, roomCache);
+  const payload: UserSyncPayload = {
     serverNow: Date.now(),
-    myRoom: room ? roomSnapshot(room, userId) : null,
+    myRoom: userRoom ? roomSnapshot(userRoom, userId) : null,
     invitedRooms: invites,
   };
-}
-
-async function emitUserSync(userId: string): Promise<void> {
-  const payload = await userSyncPayload(userId);
   io.to(userChannel(userId)).emit("multiplayer:sync", payload);
 }
 
 async function emitRoomSync(roomId: string, extraUserIds: string[] = []): Promise<void> {
   const room = await findRoomById(roomId);
-  const targets = new Set(extraUserIds);
+  const roomCache = new Map<string, RoomWithRelations | null>();
+  if (room) roomCache.set(roomId, room);
+  const memberIds = new Set(room ? room.memberships.map((m) => m.userId) : []);
 
   if (!room) {
+    for (const userId of extraUserIds) {
+      // Покинувшим/выкинутым: явно говорим, что комнаты нет.
+      await emitUserSync(userId, null, roomCache);
+    }
     runtimeGames.delete(roomId);
     clearRoomActivity(roomId);
-    for (const userId of targets) {
-      await emitUserSync(userId);
-    }
     io.to(roomChannel(roomId)).emit("multiplayer:deleted", { roomId });
     return;
   }
 
+  // 1) Участники этой комнаты — используем уже загруженный room.
   for (const member of room.memberships) {
-    targets.add(member.userId);
-  }
-  for (const invite of room.directInvites) {
-    targets.add(invite.userId);
+    await emitUserSync(member.userId, room, roomCache);
   }
 
-  for (const userId of targets) {
-    await emitUserSync(userId);
+  // 2) Прямые инвайты — у этих юзеров своя комната может быть другая.
+  for (const invite of room.directInvites) {
+    if (memberIds.has(invite.userId)) continue;
+    await emitUserSync(invite.userId, undefined, roomCache);
+  }
+
+  // 3) Дополнительные адресаты (например, покидающие комнату): они
+  //    больше не члены, передаём undefined → findRoomByUserId сам решит.
+  for (const userId of extraUserIds) {
+    if (memberIds.has(userId)) continue;
+    await emitUserSync(userId, undefined, roomCache);
   }
 }
 
@@ -2162,6 +2181,22 @@ async function hydrateRoomActivityMap(): Promise<void> {
   }
 }
 
+const HISTORY_RETENTION_DAYS = 30;
+
+async function pruneOldHistory(): Promise<void> {
+  const cutoff = new Date(Date.now() - HISTORY_RETENTION_DAYS * 24 * 60 * 60 * 1000);
+  const [history, answers] = await Promise.all([
+    prisma.gameHistory.deleteMany({ where: { createdAt: { lt: cutoff } } }),
+    prisma.gameAnswer.deleteMany({ where: { createdAt: { lt: cutoff } } }),
+  ]);
+  if (history.count > 0 || answers.count > 0) {
+    // eslint-disable-next-line no-console
+    console.log(
+      `pruneOldHistory: deleted ${history.count} GameHistory, ${answers.count} GameAnswer rows older than ${HISTORY_RETENTION_DAYS}d`
+    );
+  }
+}
+
 async function removeMemberFromRoom(input: {
   roomId: string;
   userId: string;
@@ -2509,13 +2544,22 @@ async function bootstrap(): Promise<void> {
   openingAnimeIds = openingDataset.anime.map((item) => item.id);
   openingAnimeSet = new Set(openingAnimeIds);
   await hydrateRoomActivityMap();
+  await pruneOldHistory();
+  setInterval(() => {
+    void pruneOldHistory().catch((error) => {
+      // eslint-disable-next-line no-console
+      console.error("pruneOldHistory failed:", error);
+    });
+  }, 24 * 60 * 60 * 1000);
 
   const app = Fastify({
-    logger: true,
+    logger: {
+      level: process.env.NODE_ENV === "development" ? "debug" : "warn",
+    },
   });
 
   await app.register(cors, {
-    origin: true,
+    origin: CORS_ORIGIN,
     credentials: true,
   });
   await app.register(cookie);
@@ -2525,7 +2569,7 @@ async function bootstrap(): Promise<void> {
 
   io = new SocketIOServer(app.server, {
     cors: {
-      origin: true,
+      origin: CORS_ORIGIN,
       credentials: true,
     },
   });

@@ -60,6 +60,10 @@ if ! nginx -t; then
     exit 1
 fi
 
-systemctl reload nginx
+if systemctl is-active --quiet nginx; then
+    systemctl reload nginx
+else
+    systemctl restart nginx
+fi
 echo OK
 PRIV

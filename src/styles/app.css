@@ -131,8 +131,8 @@ body {
 
 .hud {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(90px, 1fr));
+  gap: 10px;
 }
 
 .hud__item {
@@ -161,35 +161,62 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: 6px;
+  padding: 10px 12px;
   background: linear-gradient(135deg, #3a1a05 0%, #5a2410 100%);
   border-color: #ff8a3d;
   box-shadow: 0 10px 22px rgba(255, 90, 0, 0.25);
-  animation: hud-streak-pulse 1.4s ease-in-out infinite;
 }
 
 .hud__streak-icon {
-  font-size: 22px;
+  font-size: 20px;
   line-height: 1;
 }
 
 .hud__value--streak {
   color: #ffb070;
-}
-
-@keyframes hud-streak-pulse {
-  0%, 100% {
-    box-shadow: 0 10px 22px rgba(255, 90, 0, 0.25);
-  }
-  50% {
-    box-shadow: 0 10px 28px rgba(255, 138, 61, 0.55);
-  }
+  font-size: 17px;
 }
 
 .game {
   width: 100%;
   max-width: min(100%, var(--game-shell-max));
   margin: 0 auto;
+}
+
+/* Режим опенингов: плеер крупнее, область ответов компактнее. */
+.game--opening .game__layout {
+  --frame-cap-default: 2400px;
+  --frame-width-cap: clamp(1100px, 92vw, var(--frame-cap-default));
+  --answers-area: clamp(170px, 22vh, 280px);
+}
+
+.game__frame--clickable {
+  cursor: pointer;
+  position: relative;
+  user-select: none;
+}
+
+.game__frame--clickable:hover .game__frame-pause-overlay {
+  background: rgba(0, 0, 0, 0.55);
+}
+
+.game__frame-pause-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.4);
+  pointer-events: none;
+  transition: background 150ms ease;
+}
+
+.game__frame-pause-icon {
+  font-size: clamp(48px, 8vw, 96px);
+  line-height: 1;
+  color: rgba(255, 255, 255, 0.92);
+  text-shadow: 0 4px 18px rgba(0, 0, 0, 0.6);
 }
 
 .game__layout {

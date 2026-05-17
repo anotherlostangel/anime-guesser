@@ -1,14 +1,16 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import AuthGate from "./components/AuthGate";
-import Game, { type SessionResult } from "./components/Game";
+import type { SessionResult } from "./components/Game";
 import Home from "./components/Home";
 import Menu from "./components/Menu";
-import Multiplayer from "./components/Multiplayer";
 import ProfileMenu from "./components/ProfileMenu";
 import Results from "./components/Results";
 import AvatarImage from "./components/AvatarImage";
-import TierList from "./components/TierList";
-import OpeningMode from "./components/OpeningMode";
+
+const Game = lazy(() => import("./components/Game"));
+const Multiplayer = lazy(() => import("./components/Multiplayer"));
+const TierList = lazy(() => import("./components/TierList"));
+const OpeningMode = lazy(() => import("./components/OpeningMode"));
 import { logoutSession, restoreAuthSession, type AuthSession, type AuthUser } from "./lib/auth";
 import { loadDataset, loadOpeningDataset, type Anime, type Dataset } from "./lib/data";
 import {
@@ -340,6 +342,12 @@ export default function App() {
     );
   }
 
+  const lazyFallback = (
+    <section className="panel" aria-busy="true">
+      <h1 className="title">{t.loading}</h1>
+    </section>
+  );
+
   return (
     <div className="app">
       {routePath !== "/multiplayer" &&
@@ -406,17 +414,19 @@ export default function App() {
           {frameView === "game" && (
             <>
               {filteredDataset.questions.length > 0 ? (
-                <Game
-                  anime={filteredDataset.anime}
-                  questions={filteredDataset.questions}
-                  sessionLength={sessionLength}
-                  selectedAnimeIds={effectiveSelectedAnimeIds}
-                  quickFrameMode={quickFrameMode}
-                  quickFrameDurationMs={quickFrameDurationMs}
-                  resumeSession={resumeSession}
-                  onComplete={handleComplete}
-                  onExit={handleExit}
-                />
+                <Suspense fallback={lazyFallback}>
+                  <Game
+                    anime={filteredDataset.anime}
+                    questions={filteredDataset.questions}
+                    sessionLength={sessionLength}
+                    selectedAnimeIds={effectiveSelectedAnimeIds}
+                    quickFrameMode={quickFrameMode}
+                    quickFrameDurationMs={quickFrameDurationMs}
+                    resumeSession={resumeSession}
+                    onComplete={handleComplete}
+                    onExit={handleExit}
+                  />
+                </Suspense>
               ) : (
                 <section className="panel">
                   <h1 className="title">{t.noQuestionsForPoolTitle}</h1>
@@ -473,24 +483,30 @@ export default function App() {
             </section>
           )}
           {openingMultiplayerAnime && (
-            <Multiplayer
-              user={authSession.user}
-              frameAnime={dataset.anime}
-              openingAnime={openingMultiplayerAnime}
-              onBack={() => navigate("/")}
-              onLogout={handleLogout}
-              onUserUpdated={handleUserUpdated}
-            />
+            <Suspense fallback={lazyFallback}>
+              <Multiplayer
+                user={authSession.user}
+                frameAnime={dataset.anime}
+                openingAnime={openingMultiplayerAnime}
+                onBack={() => navigate("/")}
+                onLogout={handleLogout}
+                onUserUpdated={handleUserUpdated}
+              />
+            </Suspense>
           )}
         </>
       )}
 
       {routePath === "/game/opening" && (
-        <OpeningMode onBack={() => navigate("/")} />
+        <Suspense fallback={lazyFallback}>
+          <OpeningMode onBack={() => navigate("/")} />
+        </Suspense>
       )}
 
       {routePath === "/tier-list" && (
-        <TierList />
+        <Suspense fallback={lazyFallback}>
+          <TierList />
+        </Suspense>
       )}
     </div>
   );

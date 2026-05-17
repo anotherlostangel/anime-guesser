@@ -25,4 +25,10 @@ export async function applySqlitePragmas(): Promise<void> {
   await prisma.$queryRawUnsafe("PRAGMA journal_mode=WAL");
   await prisma.$queryRawUnsafe("PRAGMA synchronous=NORMAL");
   await prisma.$queryRawUnsafe("PRAGMA busy_timeout=5000");
+  // Ограничиваем рост WAL-файла: checkpoint раз в ~1000 страниц.
+  await prisma.$queryRawUnsafe("PRAGMA wal_autocheckpoint=1000");
+  await prisma.$queryRawUnsafe("PRAGMA temp_store=MEMORY");
+  // Обновляем статистику планировщика после старта; SQLite сам решит,
+  // нужно ли что-то делать (нет cost — no-op).
+  await prisma.$queryRawUnsafe("PRAGMA optimize");
 }
