@@ -30,9 +30,10 @@ export type KnownProfile = {
 };
 
 const PASSWORD_MIN = 6;
-const PASSWORD_MAX = 20;
-const LOGIN_MIN = 3;
-const LOGIN_MAX = 20;
+const PASSWORD_MAX = 64;
+const NICKNAME_MIN = 2;
+const NICKNAME_MAX = 24;
+const EMAIL_MAX = 254;
 
 type AuthSessionEnvelope = {
   session: {
@@ -58,8 +59,8 @@ type AuthUserEnvelope = {
   };
 };
 
-function normalizeLogin(login: string): string {
-  return login.trim().toLowerCase();
+function normalizeNicknameSeed(value: string): string {
+  return value.trim().toLowerCase();
 }
 
 async function parseError(response: Response): Promise<string> {
@@ -153,32 +154,72 @@ export async function restoreAuthSession(): Promise<AuthSession | null> {
   return parseSession(envelope);
 }
 
-export async function registerAccount(input: {
-  login: string;
+export type RegisterStartResult = {
+  email: string;
+  expiresInSec: number;
+};
+
+export async function startRegistration(input: {
+  email: string;
+  nickname: string;
   password: string;
   avatarId: string;
   avatarDataUrl?: string;
+}): Promise<RegisterStartResult> {
+  const data = await requestJson<{ email: string; expiresInSec: number }>(
+    "/api/auth/register/start",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        email: input.email.trim().toLowerCase(),
+        nickname: input.nickname.trim(),
+        password: input.password,
+        avatarId: input.avatarId,
+        avatarDataUrl: input.avatarDataUrl,
+      }),
+    }
+  );
+  return { email: data.email, expiresInSec: data.expiresInSec };
+}
+
+export async function resendRegistrationCode(input: {
+  email: string;
+}): Promise<{ expiresInSec: number }> {
+  const data = await requestJson<{ ok: true; expiresInSec: number }>(
+    "/api/auth/register/resend",
+    {
+      method: "POST",
+      body: JSON.stringify({ email: input.email.trim().toLowerCase() }),
+    }
+  );
+  return { expiresInSec: data.expiresInSec };
+}
+
+export async function verifyRegistration(input: {
+  email: string;
+  code: string;
 }): Promise<AuthSession> {
-  const envelope = await requestJson<AuthSessionEnvelope>("/api/auth/register", {
-    method: "POST",
-    body: JSON.stringify({
-      login: normalizeLogin(input.login),
-      password: input.password,
-      avatarId: input.avatarId,
-      avatarDataUrl: input.avatarDataUrl,
-    }),
-  });
+  const envelope = await requestJson<AuthSessionEnvelope>(
+    "/api/auth/register/verify",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        email: input.email.trim().toLowerCase(),
+        code: input.code.trim(),
+      }),
+    }
+  );
   return parseSession(envelope);
 }
 
 export async function loginAccount(input: {
-  login: string;
+  identifier: string;
   password: string;
 }): Promise<AuthSession> {
   const envelope = await requestJson<AuthSessionEnvelope>("/api/auth/login", {
     method: "POST",
     body: JSON.stringify({
-      login: normalizeLogin(input.login),
+      identifier: input.identifier.trim(),
       password: input.password,
     }),
   });
@@ -232,15 +273,16 @@ export function listRegisteredLogins(): string[] {
   return [];
 }
 
-export function suggestAvatarForLogin(login: string): AvatarId {
-  return pickAvatarFromSeed(normalizeLogin(login));
+export function suggestAvatarForLogin(seed: string): AvatarId {
+  return pickAvatarFromSeed(normalizeNicknameSeed(seed));
 }
 
 export const authValidation = {
   passwordMin: PASSWORD_MIN,
   passwordMax: PASSWORD_MAX,
-  loginMin: LOGIN_MIN,
-  loginMax: LOGIN_MAX,
+  nicknameMin: NICKNAME_MIN,
+  nicknameMax: NICKNAME_MAX,
+  emailMax: EMAIL_MAX,
   avatars: AVATAR_IDS,
   customAvatarMaxBytes: CUSTOM_AVATAR_MAX_BYTES,
 };

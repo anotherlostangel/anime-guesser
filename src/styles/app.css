@@ -1280,6 +1280,15 @@ body {
   padding: 10px 12px;
 }
 
+.auth__info {
+  margin-top: 14px;
+  border: 2px solid rgba(63, 185, 80, 0.4);
+  border-radius: 14px;
+  background: rgba(63, 185, 80, 0.1);
+  padding: 10px 12px;
+  color: #b6f0c0;
+}
+
 .option--selected {
   border-color: #4f7cff;
   background: rgba(79, 124, 255, 0.15);

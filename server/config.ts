@@ -84,3 +84,11 @@ export const CORS_ORIGIN: string[] | true = (() => {
   if (!raw) return true;
   return raw.split(",").map((item) => item.trim()).filter(Boolean);
 })();
+
+export const RESEND_API_KEY = process.env.RESEND_API_KEY ?? "";
+export const RESEND_FROM = process.env.RESEND_FROM ?? "Anime Quiz Arena <noreply@lorxray.ru>";
+export const APP_PUBLIC_NAME = process.env.APP_PUBLIC_NAME ?? "Anime Quiz Arena";
+
+export const EMAIL_CODE_TTL_MS = intEnv("EMAIL_CODE_TTL_MS", 10 * 60 * 1000);
+export const EMAIL_CODE_RESEND_COOLDOWN_MS = intEnv("EMAIL_CODE_RESEND_COOLDOWN_MS", 60 * 1000);
+export const EMAIL_CODE_MAX_ATTEMPTS = intEnv("EMAIL_CODE_MAX_ATTEMPTS", 5);

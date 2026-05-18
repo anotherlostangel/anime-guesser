@@ -1,34 +1,30 @@
 import bcrypt from "bcryptjs";
+import { createHash, randomInt } from "node:crypto";
 import jwt from "jsonwebtoken";
 import { COOKIE_NAME, JWT_EXPIRES_USER_SEC, JWT_SECRET } from "./config";
 
 export type AuthJwtPayload = {
   sub: string;
   guest: boolean;
+  // Поле сохранено для обратной совместимости с уже выданными токенами.
+  // В новой регистрации сюда кладётся nickname.
   login: string | null;
 };
 
 const PASSWORD_MIN = 6;
-const PASSWORD_MAX = 20;
-const LOGIN_MIN = 3;
-const LOGIN_MAX = 20;
+const PASSWORD_MAX = 64;
 const NICKNAME_MIN = 2;
 const NICKNAME_MAX = 24;
-
-export function validateLogin(login: string): string | null {
-  const normalized = normalizeLogin(login);
-  if (normalized.length < LOGIN_MIN || normalized.length > LOGIN_MAX) {
-    return `Login length must be ${LOGIN_MIN}-${LOGIN_MAX}.`;
-  }
-  if (!/^[a-z0-9_]+$/i.test(normalized)) {
-    return "Login supports only letters, numbers and _.";
-  }
-  return null;
-}
+const EMAIL_MAX = 254;
+// Допустимые символы ника: буквы (рус/лат), цифры, _ . - и пробел.
+const NICKNAME_RE = /^[\p{L}\p{N}_.\- ]+$/u;
+// Простая проверка email (RFC 5322 покрыть полностью невозможно — этого
+// достаточно для отсечения явного мусора).
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export function validatePassword(password: string): string | null {
   if (password.length < PASSWORD_MIN || password.length > PASSWORD_MAX) {
-    return `Password length must be ${PASSWORD_MIN}-${PASSWORD_MAX}.`;
+    return `Длина пароля должна быть ${PASSWORD_MIN}–${PASSWORD_MAX} символов.`;
   }
   return null;
 }
@@ -36,18 +32,41 @@ export function validatePassword(password: string): string | null {
 export function validateNickname(nickname: string): string | null {
   const trimmed = nickname.trim();
   if (trimmed.length < NICKNAME_MIN || trimmed.length > NICKNAME_MAX) {
-    return `Nickname length must be ${NICKNAME_MIN}-${NICKNAME_MAX}.`;
+    return `Длина никнейма должна быть ${NICKNAME_MIN}–${NICKNAME_MAX} символов.`;
+  }
+  if (!NICKNAME_RE.test(trimmed)) {
+    return "Никнейм поддерживает буквы, цифры, ._- и пробел.";
   }
   return null;
 }
 
-export function normalizeLogin(login: string): string {
-  return login.trim().toLowerCase();
+export function validateEmail(email: string): string | null {
+  const normalized = normalizeEmail(email);
+  if (normalized.length === 0 || normalized.length > EMAIL_MAX) {
+    return "Введите корректный email.";
+  }
+  if (!EMAIL_RE.test(normalized)) {
+    return "Введите корректный email.";
+  }
+  return null;
+}
+
+export function normalizeEmail(email: string): string {
+  return email.trim().toLowerCase();
 }
 
 export function normalizeNickname(nickname: string, fallback: string): string {
   const trimmed = nickname.trim();
   return trimmed.length > 0 ? trimmed : fallback;
+}
+
+export function generateOtpCode(): string {
+  // 6 цифр, ведущие нули сохраняются.
+  return String(randomInt(0, 1_000_000)).padStart(6, "0");
+}
+
+export function hashOtpCode(code: string): string {
+  return createHash("sha256").update(code).digest("hex");
 }
 
 export async function hashPassword(password: string): Promise<string> {
@@ -111,8 +130,7 @@ export function parseCookieToken(cookieHeader: string | undefined): string | nul
 export const authRules = {
   passwordMin: PASSWORD_MIN,
   passwordMax: PASSWORD_MAX,
-  loginMin: LOGIN_MIN,
-  loginMax: LOGIN_MAX,
   nicknameMin: NICKNAME_MIN,
   nicknameMax: NICKNAME_MAX,
+  emailMax: EMAIL_MAX,
 };

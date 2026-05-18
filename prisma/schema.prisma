@@ -14,20 +14,35 @@ enum RoomStatus {
 }
 
 model User {
-  id           String             @id @default(cuid())
-  login        String?            @unique
-  passwordHash String?
-  nickname     String
-  avatarId     String
-  isGuest      Boolean            @default(false)
-  createdAt    DateTime           @default(now())
-  updatedAt    DateTime           @updatedAt
-  lastSeenAt   DateTime           @default(now())
-  ownedRooms   Room[]             @relation("RoomOwner")
-  memberships  RoomMember[]
+  id            String             @id @default(cuid())
+  email         String?            @unique
+  emailVerified Boolean            @default(false)
+  passwordHash  String?
+  nickname      String             @unique
+  avatarId      String
+  isGuest       Boolean            @default(false)
+  createdAt     DateTime           @default(now())
+  updatedAt     DateTime           @updatedAt
+  lastSeenAt    DateTime           @default(now())
+  ownedRooms    Room[]             @relation("RoomOwner")
+  memberships   RoomMember[]
   directInvites RoomDirectInvite[]
-  roomKicks    RoomKick[]
-  gameAnswers  GameAnswer[]
+  roomKicks     RoomKick[]
+  gameAnswers   GameAnswer[]
+}
+
+model EmailVerificationCode {
+  id          String   @id @default(cuid())
+  email       String
+  codeHash    String
+  purpose     String
+  payload     String
+  expiresAt   DateTime
+  attempts    Int      @default(0)
+  createdAt   DateTime @default(now())
+
+  @@index([email])
+  @@index([expiresAt])
 }
 
 model Room {

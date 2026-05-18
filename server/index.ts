@@ -10,15 +10,25 @@ import { extname, isAbsolute, relative, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import {
   authRules,
+  generateOtpCode,
+  hashOtpCode,
   hashPassword,
-  normalizeLogin,
+  normalizeEmail,
+  normalizeNickname,
   parseCookieToken,
   signUserToken,
-  validateLogin,
+  validateEmail,
+  validateNickname,
   validatePassword,
   verifyPassword,
   verifyToken,
 } from "./auth";
+import { buildVerificationEmail, sendEmail } from "./email";
+import {
+  EMAIL_CODE_MAX_ATTEMPTS,
+  EMAIL_CODE_RESEND_COOLDOWN_MS,
+  EMAIL_CODE_TTL_MS,
+} from "./config";
 import {
   COOKIE_NAME,
   CORS_ORIGIN,
@@ -673,12 +683,9 @@ async function cleanupStaleSockets(now: number): Promise<void> {
   }
 }
 
-function resolveDisplayLogin(login: string | null, nickname: string): string {
-  const normalizedLogin = login?.trim() ?? "";
-  if (normalizedLogin.length > 0) return normalizedLogin;
-  const normalizedNickname = nickname.trim();
-  if (normalizedNickname.length > 0) return normalizedNickname;
-  return "user";
+function resolveDisplayLogin(nickname: string): string {
+  const normalized = nickname.trim();
+  return normalized.length > 0 ? normalized : "user";
 }
 
 function sanitizeAvatarValue(avatarValue: string): string {
@@ -752,7 +759,7 @@ function resolveAvatarValue(input: {
 }
 
 function serializeUser(user: User): PublicUser {
-  const displayLogin = resolveDisplayLogin(user.login, user.nickname);
+  const displayLogin = resolveDisplayLogin(user.nickname);
   return {
     id: user.id,
     login: displayLogin,
@@ -983,13 +990,13 @@ async function generateUniqueInviteCode(excludeRoomId?: string): Promise<string>
   throw new Error("Failed to generate unique invite code.");
 }
 
-async function generateGuestLogin(roomId: string): Promise<string> {
+async function generateGuestNickname(roomId: string): Promise<string> {
   const roomSeed = roomId.slice(-4).toLowerCase();
   for (let attempt = 0; attempt < 40; attempt += 1) {
     const suffix = Math.random().toString(36).slice(2, 8).toLowerCase();
-    const candidate = normalizeLogin(`guest_${roomSeed}_${suffix}`).slice(0, 20);
+    const candidate = `guest_${roomSeed}_${suffix}`.slice(0, 24);
     const exists = await prisma.user.findUnique({
-      where: { login: candidate },
+      where: { nickname: candidate },
       select: { id: true },
     });
     if (!exists) {
@@ -997,7 +1004,7 @@ async function generateGuestLogin(roomId: string): Promise<string> {
     }
   }
 
-  throw new Error("Failed to generate unique guest login.");
+  throw new Error("Failed to generate unique guest nickname.");
 }
 
 function statusToClient(status: RoomStatus): "lobby" | "playing" | "finished" {
@@ -1095,7 +1102,7 @@ function roomSnapshot(
         }
       : null,
     players: room.memberships.map((member) => {
-      const displayLogin = resolveDisplayLogin(member.user.login, member.user.nickname);
+      const displayLogin = resolveDisplayLogin(member.user.nickname);
       return {
         userId: member.userId,
         login: displayLogin,
@@ -1874,7 +1881,7 @@ async function saveGameHistory(roomId: string, runtime: RuntimeGame, now: number
     rounds: runtime.rounds,
     finishedAt: now,
     players: room.memberships.map((member) => {
-      const displayLogin = resolveDisplayLogin(member.user.login, member.user.nickname);
+      const displayLogin = resolveDisplayLogin(member.user.nickname);
       return {
         userId: member.userId,
         login: displayLogin,
@@ -3025,64 +3032,255 @@ async function bootstrap(): Promise<void> {
     },
   };
 
+  // ---- Регистрация: 2-шаговая через email-код ------------------------
+  // Шаг 1: client отправляет email + nickname + password + avatar.
+  //   Сервер кладёт всё в EmailVerificationCode (hash кода + payload),
+  //   шлёт код на email. User в БД пока НЕ создаётся.
+  // Шаг 2: client присылает email + код. Сервер проверяет, создаёт User,
+  //   выдаёт сессионную куку.
+
+  type RegisterPayload = {
+    nickname: string;
+    passwordHash: string;
+    avatarId: string;
+  };
+
+  async function sendVerificationCode(
+    email: string,
+    payload: RegisterPayload,
+    purpose: string
+  ): Promise<void> {
+    const code = generateOtpCode();
+    const codeHash = hashOtpCode(code);
+    await prisma.emailVerificationCode.deleteMany({ where: { email, purpose } });
+    await prisma.emailVerificationCode.create({
+      data: {
+        email,
+        codeHash,
+        purpose,
+        payload: JSON.stringify(payload),
+        expiresAt: new Date(Date.now() + EMAIL_CODE_TTL_MS),
+      },
+    });
+    const { subject, html, text } = buildVerificationEmail(code);
+    await sendEmail({ to: email, subject, html, text });
+  }
+
   app.post(
-    "/api/auth/register",
+    "/api/auth/register/start",
     rateLimitConfig,
     async (request: FastifyRequest, reply: FastifyReply) => {
       const body = roomActionInput(request);
-      const loginRaw = typeof body.login === "string" ? body.login : "";
+      const emailRaw = typeof body.email === "string" ? body.email : "";
+      const nicknameRaw = typeof body.nickname === "string" ? body.nickname : "";
       const password = typeof body.password === "string" ? body.password : "";
       const avatarRaw = typeof body.avatarId === "string" ? body.avatarId : "";
       const avatarDataUrlRaw =
         typeof body.avatarDataUrl === "string" ? body.avatarDataUrl : "";
 
-      const login = normalizeLogin(loginRaw);
-      const loginError = validateLogin(login);
-      if (loginError) {
-        reply.status(400).send({ error: loginError });
+      const emailError = validateEmail(emailRaw);
+      if (emailError) {
+        reply.status(400).send({ error: emailError });
         return;
       }
-
+      const nicknameError = validateNickname(nicknameRaw);
+      if (nicknameError) {
+        reply.status(400).send({ error: nicknameError });
+        return;
+      }
       const passwordError = validatePassword(password);
       if (passwordError) {
         reply.status(400).send({ error: passwordError });
         return;
       }
 
-      const existing = await prisma.user.findUnique({
-        where: { login },
-        select: { id: true },
-      });
-      if (existing) {
-        reply.status(409).send({ error: "User with this login already exists." });
+      const email = normalizeEmail(emailRaw);
+      const nickname = normalizeNickname(nicknameRaw, "user");
+
+      const [emailTaken, nicknameTaken, recentCode] = await Promise.all([
+        prisma.user.findUnique({ where: { email }, select: { id: true } }),
+        prisma.user.findUnique({ where: { nickname }, select: { id: true } }),
+        prisma.emailVerificationCode.findFirst({
+          where: { email, purpose: "register" },
+          orderBy: { createdAt: "desc" },
+          select: { createdAt: true },
+        }),
+      ]);
+      if (emailTaken) {
+        reply.status(409).send({ error: "Этот email уже зарегистрирован." });
+        return;
+      }
+      if (nicknameTaken) {
+        reply.status(409).send({ error: "Никнейм занят." });
+        return;
+      }
+      if (
+        recentCode &&
+        Date.now() - recentCode.createdAt.getTime() < EMAIL_CODE_RESEND_COOLDOWN_MS
+      ) {
+        reply.status(429).send({
+          error: `Подождите ${Math.ceil(EMAIL_CODE_RESEND_COOLDOWN_MS / 1000)} с перед повторной отправкой.`,
+        });
         return;
       }
 
-      const passwordHash = await hashPassword(password);
       const avatarResult = resolveAvatarValue({
         avatarIdRaw: avatarRaw,
         avatarDataUrlRaw,
-        fallbackSeed: login,
+        fallbackSeed: nickname,
       });
       if (!avatarResult.ok) {
         reply.status(400).send({ error: avatarResult.error });
         return;
       }
-      const avatarId = avatarResult.value;
+
+      const passwordHash = await hashPassword(password);
+      try {
+        await sendVerificationCode(
+          email,
+          { nickname, passwordHash, avatarId: avatarResult.value },
+          "register"
+        );
+      } catch (error) {
+        app.log.error(error);
+        reply.status(502).send({ error: "Не удалось отправить письмо. Попробуйте позже." });
+        return;
+      }
+
+      reply.send({
+        ok: true,
+        email,
+        expiresInSec: Math.floor(EMAIL_CODE_TTL_MS / 1000),
+      });
+    }
+  );
+
+  app.post(
+    "/api/auth/register/resend",
+    rateLimitConfig,
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const body = roomActionInput(request);
+      const emailRaw = typeof body.email === "string" ? body.email : "";
+      const emailError = validateEmail(emailRaw);
+      if (emailError) {
+        reply.status(400).send({ error: emailError });
+        return;
+      }
+      const email = normalizeEmail(emailRaw);
+
+      const existing = await prisma.emailVerificationCode.findFirst({
+        where: { email, purpose: "register" },
+        orderBy: { createdAt: "desc" },
+      });
+      if (!existing) {
+        reply.status(404).send({ error: "Нет активной заявки. Начните регистрацию заново." });
+        return;
+      }
+      if (Date.now() - existing.createdAt.getTime() < EMAIL_CODE_RESEND_COOLDOWN_MS) {
+        reply.status(429).send({
+          error: `Подождите ${Math.ceil(EMAIL_CODE_RESEND_COOLDOWN_MS / 1000)} с перед повторной отправкой.`,
+        });
+        return;
+      }
+
+      const payload = JSON.parse(existing.payload) as RegisterPayload;
+      try {
+        await sendVerificationCode(email, payload, "register");
+      } catch (error) {
+        app.log.error(error);
+        reply.status(502).send({ error: "Не удалось отправить письмо. Попробуйте позже." });
+        return;
+      }
+      reply.send({ ok: true, expiresInSec: Math.floor(EMAIL_CODE_TTL_MS / 1000) });
+    }
+  );
+
+  app.post(
+    "/api/auth/register/verify",
+    rateLimitConfig,
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const body = roomActionInput(request);
+      const emailRaw = typeof body.email === "string" ? body.email : "";
+      const codeRaw = typeof body.code === "string" ? body.code : "";
+      const code = codeRaw.replace(/\D/g, "");
+      const emailError = validateEmail(emailRaw);
+      if (emailError) {
+        reply.status(400).send({ error: emailError });
+        return;
+      }
+      if (code.length !== 6) {
+        reply.status(400).send({ error: "Введите 6-значный код." });
+        return;
+      }
+      const email = normalizeEmail(emailRaw);
+
+      const record = await prisma.emailVerificationCode.findFirst({
+        where: { email, purpose: "register" },
+        orderBy: { createdAt: "desc" },
+      });
+      if (!record) {
+        reply.status(404).send({ error: "Заявка не найдена. Начните регистрацию заново." });
+        return;
+      }
+      if (record.expiresAt.getTime() < Date.now()) {
+        await prisma.emailVerificationCode.delete({ where: { id: record.id } });
+        reply.status(410).send({ error: "Код истёк. Запросите новый." });
+        return;
+      }
+      if (record.attempts >= EMAIL_CODE_MAX_ATTEMPTS) {
+        await prisma.emailVerificationCode.delete({ where: { id: record.id } });
+        reply.status(429).send({ error: "Слишком много попыток. Запросите новый код." });
+        return;
+      }
+
+      if (hashOtpCode(code) !== record.codeHash) {
+        await prisma.emailVerificationCode.update({
+          where: { id: record.id },
+          data: { attempts: { increment: 1 } },
+        });
+        reply.status(400).send({
+          error: `Неверный код. Осталось попыток: ${EMAIL_CODE_MAX_ATTEMPTS - record.attempts - 1}.`,
+        });
+        return;
+      }
+
+      const payload = JSON.parse(record.payload) as RegisterPayload;
+
+      // Финальная проверка уникальности — на случай если кто-то занял
+      // никнейм или email между шагом 1 и шагом 2.
+      const [emailTaken, nicknameTaken] = await Promise.all([
+        prisma.user.findUnique({ where: { email }, select: { id: true } }),
+        prisma.user.findUnique({
+          where: { nickname: payload.nickname },
+          select: { id: true },
+        }),
+      ]);
+      if (emailTaken) {
+        await prisma.emailVerificationCode.delete({ where: { id: record.id } });
+        reply.status(409).send({ error: "Этот email уже зарегистрирован." });
+        return;
+      }
+      if (nicknameTaken) {
+        await prisma.emailVerificationCode.delete({ where: { id: record.id } });
+        reply.status(409).send({ error: "Никнейм занят." });
+        return;
+      }
 
       const created = await prisma.user.create({
         data: {
-          login,
-          passwordHash,
-          nickname: login,
-          avatarId,
+          email,
+          emailVerified: true,
+          passwordHash: payload.passwordHash,
+          nickname: payload.nickname,
+          avatarId: payload.avatarId,
           isGuest: false,
         },
       });
+      await prisma.emailVerificationCode.delete({ where: { id: record.id } });
 
       const tokenData = signUserToken({
         userId: created.id,
-        login: created.login,
+        login: created.nickname,
         isGuest: created.isGuest,
       });
       setAuthCookie(reply, tokenData.token, tokenData.expiresAt, false);
@@ -3101,27 +3299,40 @@ async function bootstrap(): Promise<void> {
     rateLimitConfig,
     async (request: FastifyRequest, reply: FastifyReply) => {
       const body = roomActionInput(request);
-      const loginRaw = typeof body.login === "string" ? body.login : "";
+      const identifierRaw =
+        typeof body.identifier === "string"
+          ? body.identifier
+          : typeof body.email === "string"
+            ? body.email
+            : typeof body.login === "string"
+              ? body.login
+              : "";
       const password = typeof body.password === "string" ? body.password : "";
-      const login = normalizeLogin(loginRaw);
+      const identifier = identifierRaw.trim();
+      if (identifier.length === 0 || password.length === 0) {
+        reply.status(401).send({ error: "Неверные данные для входа." });
+        return;
+      }
 
-      const account = await prisma.user.findUnique({
-        where: { login },
-      });
+      // Если в идентификаторе есть @ — считаем email, иначе nickname.
+      const account = identifier.includes("@")
+        ? await prisma.user.findUnique({ where: { email: normalizeEmail(identifier) } })
+        : await prisma.user.findUnique({ where: { nickname: identifier } });
+
       if (!account || account.isGuest || !account.passwordHash) {
-        reply.status(401).send({ error: "Invalid login or password." });
+        reply.status(401).send({ error: "Неверные данные для входа." });
         return;
       }
 
       const valid = await verifyPassword(password, account.passwordHash);
       if (!valid) {
-        reply.status(401).send({ error: "Invalid login or password." });
+        reply.status(401).send({ error: "Неверные данные для входа." });
         return;
       }
 
       const tokenData = signUserToken({
         userId: account.id,
-        login: account.login,
+        login: account.nickname,
         isGuest: account.isGuest,
       });
       setAuthCookie(reply, tokenData.token, tokenData.expiresAt, false);
@@ -3168,11 +3379,11 @@ async function bootstrap(): Promise<void> {
       return;
     }
 
-    const guestLogin = await generateGuestLogin(room.id);
+    const guestNickname = await generateGuestNickname(room.id);
     const avatarResult = resolveAvatarValue({
       avatarIdRaw: avatarRaw,
       avatarDataUrlRaw,
-      fallbackSeed: guestLogin,
+      fallbackSeed: guestNickname,
     });
     if (!avatarResult.ok) {
       reply.status(400).send({ error: avatarResult.error });
@@ -3181,9 +3392,10 @@ async function bootstrap(): Promise<void> {
     const avatarId = avatarResult.value;
     const created = await prisma.user.create({
       data: {
-        login: guestLogin,
+        email: null,
+        emailVerified: false,
         passwordHash: null,
-        nickname: guestLogin,
+        nickname: guestNickname,
         avatarId,
         isGuest: true,
       },
@@ -3191,7 +3403,7 @@ async function bootstrap(): Promise<void> {
 
     const tokenData = signUserToken({
       userId: created.id,
-      login: created.login,
+      login: created.nickname,
       isGuest: true,
       isSessionCookie: true,
     });
@@ -3261,14 +3473,14 @@ async function bootstrap(): Promise<void> {
 
       const players = users
         .filter((user) => {
-          const login = resolveDisplayLogin(user.login, user.nickname);
+          const login = resolveDisplayLogin(user.nickname);
           if (!query) return true;
           const combined = login.toLowerCase();
           return combined.includes(query);
         })
         .sort((left, right) =>
-          resolveDisplayLogin(left.login, left.nickname).localeCompare(
-            resolveDisplayLogin(right.login, right.nickname),
+          resolveDisplayLogin(left.nickname).localeCompare(
+            resolveDisplayLogin(right.nickname),
             "ru",
             { sensitivity: "base" }
           )
@@ -3276,8 +3488,8 @@ async function bootstrap(): Promise<void> {
         .slice(0, 40)
         .map((user) => ({
           userId: user.id,
-          login: resolveDisplayLogin(user.login, user.nickname),
-          nickname: resolveDisplayLogin(user.login, user.nickname),
+          login: resolveDisplayLogin(user.nickname),
+          nickname: resolveDisplayLogin(user.nickname),
           avatarId: sanitizeAvatarValue(user.avatarId),
           isGuest: user.isGuest,
           isOnline: true,

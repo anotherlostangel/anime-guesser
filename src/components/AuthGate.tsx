@@ -3,8 +3,10 @@ import {
   authValidation,
   createGuestSession,
   loginAccount,
-  registerAccount,
+  resendRegistrationCode,
+  startRegistration,
   suggestAvatarForLogin,
+  verifyRegistration,
   type AuthSession,
 } from "../lib/auth";
 import {
@@ -17,6 +19,7 @@ import { i18n, interpolate } from "../lib/i18n";
 import AvatarImage from "./AvatarImage";
 
 type AuthMode = "guest" | "login" | "register";
+type RegisterStep = "form" | "verify";
 
 type AuthGateProps = {
   onAuthenticated: (session: AuthSession) => void;
@@ -48,22 +51,27 @@ export default function AuthGate({ onAuthenticated }: AuthGateProps) {
   const [guestAvatarId, setGuestAvatarId] = useState<string>(AVATAR_IDS[0]);
   const [guestAvatarDataUrl, setGuestAvatarDataUrl] = useState<string | null>(null);
 
-  const [registerLogin, setRegisterLogin] = useState("");
+  const [registerEmail, setRegisterEmail] = useState("");
+  const [registerNickname, setRegisterNickname] = useState("");
   const [registerPassword, setRegisterPassword] = useState("");
   const [registerAvatarId, setRegisterAvatarId] = useState<string>(AVATAR_IDS[1]);
   const [registerAvatarDataUrl, setRegisterAvatarDataUrl] = useState<string | null>(
     null
   );
+  const [registerStep, setRegisterStep] = useState<RegisterStep>("form");
+  const [verifyCode, setVerifyCode] = useState("");
+  const [resendCooldown, setResendCooldown] = useState(0);
+  const [info, setInfo] = useState<string | null>(null);
 
-  const [loginValue, setLoginValue] = useState("");
+  const [identifier, setIdentifier] = useState("");
   const [loginPassword, setLoginPassword] = useState("");
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const registerSuggestedAvatar = useMemo(
-    () => suggestAvatarForLogin(registerLogin),
-    [registerLogin]
+    () => suggestAvatarForLogin(registerNickname || registerEmail),
+    [registerEmail, registerNickname]
   );
 
   useEffect(() => {
@@ -72,12 +80,36 @@ export default function AuthGate({ onAuthenticated }: AuthGateProps) {
     }
   }, [isInviteFlow, mode]);
 
+  // Кулдаун повторной отправки кода (тикает раз в секунду).
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const id = window.setTimeout(() => setResendCooldown((v) => Math.max(0, v - 1)), 1000);
+    return () => window.clearTimeout(id);
+  }, [resendCooldown]);
+
+  function clearMessages() {
+    setError(null);
+    setInfo(null);
+  }
+
   async function run(action: () => Promise<AuthSession>) {
     setIsSubmitting(true);
-    setError(null);
+    clearMessages();
     try {
       const session = await action();
       onAuthenticated(session);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  async function runVoid(action: () => Promise<void>) {
+    setIsSubmitting(true);
+    clearMessages();
+    try {
+      await action();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -100,7 +132,6 @@ export default function AuthGate({ onAuthenticated }: AuthGateProps) {
       setError(validationError);
       return;
     }
-
     try {
       const dataUrl = await readAvatarFileAsDataUrl(file);
       setAvatarDataUrl(dataUrl);
@@ -110,12 +141,34 @@ export default function AuthGate({ onAuthenticated }: AuthGateProps) {
     }
   }
 
-  async function handleGuestAvatarUpload(file: File | null): Promise<void> {
-    await applyCustomAvatar(file, setGuestAvatarDataUrl);
+  async function handleStartRegistration() {
+    await runVoid(async () => {
+      const result = await startRegistration({
+        email: registerEmail,
+        nickname: registerNickname,
+        password: registerPassword,
+        avatarId: registerAvatarId,
+        avatarDataUrl: registerAvatarDataUrl ?? undefined,
+      });
+      setRegisterStep("verify");
+      setRegisterEmail(result.email);
+      setResendCooldown(60);
+    });
   }
 
-  async function handleRegisterAvatarUpload(file: File | null): Promise<void> {
-    await applyCustomAvatar(file, setRegisterAvatarDataUrl);
+  async function handleResend() {
+    await runVoid(async () => {
+      await resendRegistrationCode({ email: registerEmail });
+      setResendCooldown(60);
+      setInfo(t.codeResent);
+    });
+  }
+
+  function resetRegistration() {
+    setRegisterStep("form");
+    setVerifyCode("");
+    setResendCooldown(0);
+    clearMessages();
   }
 
   return (
@@ -129,7 +182,10 @@ export default function AuthGate({ onAuthenticated }: AuthGateProps) {
           <button
             type="button"
             className={mode === "guest" ? "chip chip--active" : "chip"}
-            onClick={() => setMode("guest")}
+            onClick={() => {
+              setMode("guest");
+              resetRegistration();
+            }}
           >
             {t.tabGuest}
           </button>
@@ -137,14 +193,20 @@ export default function AuthGate({ onAuthenticated }: AuthGateProps) {
         <button
           type="button"
           className={mode === "login" ? "chip chip--active" : "chip"}
-          onClick={() => setMode("login")}
+          onClick={() => {
+            setMode("login");
+            resetRegistration();
+          }}
         >
           {t.tabLogin}
         </button>
         <button
           type="button"
           className={mode === "register" ? "chip chip--active" : "chip"}
-          onClick={() => setMode("register")}
+          onClick={() => {
+            setMode("register");
+            clearMessages();
+          }}
         >
           {t.tabRegister}
         </button>
@@ -172,7 +234,7 @@ export default function AuthGate({ onAuthenticated }: AuthGateProps) {
               setGuestAvatarId(avatarId);
               setGuestAvatarDataUrl(null);
             }}
-            onUploadCustomAvatar={handleGuestAvatarUpload}
+            onUploadCustomAvatar={(file) => applyCustomAvatar(file, setGuestAvatarDataUrl)}
             onClearCustomAvatar={() => setGuestAvatarDataUrl(null)}
             label={t.avatarLabel}
           />
@@ -190,22 +252,21 @@ export default function AuthGate({ onAuthenticated }: AuthGateProps) {
             event.preventDefault();
             void run(() =>
               loginAccount({
-                login: loginValue,
+                identifier,
                 password: loginPassword,
               })
             );
           }}
         >
           <label className="auth__field">
-            <span>{t.loginLabel}</span>
+            <span>{t.identifierLabel}</span>
             <input
               className="menu__input"
-              value={loginValue}
-              onChange={(event) => setLoginValue(event.target.value)}
-              placeholder="aqoshy"
+              value={identifier}
+              onChange={(event) => setIdentifier(event.target.value)}
+              placeholder="you@example.com или nickname"
               autoComplete="username"
-              minLength={authValidation.loginMin}
-              maxLength={authValidation.loginMax}
+              maxLength={authValidation.emailMax}
               required
             />
           </label>
@@ -231,31 +292,38 @@ export default function AuthGate({ onAuthenticated }: AuthGateProps) {
         </form>
       )}
 
-      {mode === "register" && (
+      {mode === "register" && registerStep === "form" && (
         <form
           className="auth__form"
           onSubmit={(event) => {
             event.preventDefault();
-            void run(() =>
-              registerAccount({
-                login: registerLogin,
-                password: registerPassword,
-                avatarId: registerAvatarId,
-                avatarDataUrl: registerAvatarDataUrl ?? undefined,
-              })
-            );
+            void handleStartRegistration();
           }}
         >
           <label className="auth__field">
-            <span>{t.loginLabel}</span>
+            <span>{t.emailLabel}</span>
+            <input
+              type="email"
+              className="menu__input"
+              value={registerEmail}
+              onChange={(event) => setRegisterEmail(event.target.value)}
+              placeholder="you@example.com"
+              autoComplete="email"
+              maxLength={authValidation.emailMax}
+              required
+            />
+          </label>
+
+          <label className="auth__field">
+            <span>{t.nicknameLabel}</span>
             <input
               className="menu__input"
-              value={registerLogin}
-              onChange={(event) => setRegisterLogin(event.target.value)}
-              placeholder="new_user"
-              autoComplete="username"
-              minLength={authValidation.loginMin}
-              maxLength={authValidation.loginMax}
+              value={registerNickname}
+              onChange={(event) => setRegisterNickname(event.target.value)}
+              placeholder="Например, Кэйта"
+              autoComplete="nickname"
+              minLength={authValidation.nicknameMin}
+              maxLength={authValidation.nicknameMax}
               required
             />
           </label>
@@ -281,7 +349,7 @@ export default function AuthGate({ onAuthenticated }: AuthGateProps) {
               type="button"
               className="chip"
               onClick={applySuggestedAvatar}
-              disabled={!registerLogin.trim()}
+              disabled={!registerNickname.trim() && !registerEmail.trim()}
             >
               {t.applyButton}
             </button>
@@ -294,7 +362,7 @@ export default function AuthGate({ onAuthenticated }: AuthGateProps) {
               setRegisterAvatarId(avatarId);
               setRegisterAvatarDataUrl(null);
             }}
-            onUploadCustomAvatar={handleRegisterAvatarUpload}
+            onUploadCustomAvatar={(file) => applyCustomAvatar(file, setRegisterAvatarDataUrl)}
             onClearCustomAvatar={() => setRegisterAvatarDataUrl(null)}
             label={t.avatarLabel}
           />
@@ -305,6 +373,71 @@ export default function AuthGate({ onAuthenticated }: AuthGateProps) {
         </form>
       )}
 
+      {mode === "register" && registerStep === "verify" && (
+        <form
+          className="auth__form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void run(() =>
+              verifyRegistration({ email: registerEmail, code: verifyCode })
+            );
+          }}
+        >
+          <h2 className="title" style={{ fontSize: 20 }}>{t.verifyTitle}</h2>
+          <p className="subtitle">
+            {interpolate(t.verifySubtitle, { email: registerEmail })}
+          </p>
+
+          <label className="auth__field">
+            <span>{t.codeLabel}</span>
+            <input
+              className="menu__input"
+              value={verifyCode}
+              onChange={(event) =>
+                setVerifyCode(event.target.value.replace(/\D/g, "").slice(0, 6))
+              }
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              pattern="\d{6}"
+              maxLength={6}
+              placeholder="123456"
+              required
+            />
+          </label>
+
+          <div className="auth__actions" style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button
+              type="submit"
+              className="btn btn--primary"
+              disabled={isSubmitting || verifyCode.length !== 6}
+            >
+              {isSubmitting ? t.verifying : t.verifyButton}
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => void handleResend()}
+              disabled={isSubmitting || resendCooldown > 0}
+            >
+              {resendCooldown > 0
+                ? interpolate(t.resendCooldown, { seconds: resendCooldown })
+                : isSubmitting
+                  ? t.resending
+                  : t.resendButton}
+            </button>
+            <button
+              type="button"
+              className="btn btn--ghost"
+              onClick={resetRegistration}
+              disabled={isSubmitting}
+            >
+              {t.changeEmailButton}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {info && <div className="auth__info">{info}</div>}
       {error && <div className="auth__error">{error}</div>}
     </section>
   );
