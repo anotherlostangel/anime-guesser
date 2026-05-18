@@ -1638,6 +1638,7 @@ function GameView({
   const openingLastResyncAtRef = useRef<number>(0);
   const openingAudioRef = useRef<HTMLAudioElement | null>(null);
   const openingVideoRef = useRef<HTMLVideoElement | null>(null);
+  const openingPrefetchKeyRef = useRef<string | null>(null);
   const hasOpeningVideo = isOpeningMode && currentRound.questionVideo.trim().length > 0;
   const openingAudioEnabled =
     isOpeningMode &&
@@ -2043,6 +2044,45 @@ function GameView({
     openingMediaReady,
     room.settings.clipDurationSec,
     room.id,
+  ]);
+
+  // Prefetch следующего опенинга, чтобы переход к новому раунду был быстрым.
+  // Бэк раскрывает только URL без correctAnimeId, синхронизацию это не меняет —
+  // mediaStartAt по-прежнему диктует сервер.
+  useEffect(() => {
+    if (!isOpeningMode || !game.nextRoundPrefetch) return;
+    const useVideo = room.settings.withVideo;
+    const src = useVideo
+      ? game.nextRoundPrefetch.questionVideo
+      : game.nextRoundPrefetch.questionAudio || game.nextRoundPrefetch.questionVideo;
+    if (!src) return;
+    const key = `${room.id}:${game.currentRound + 1}:${useVideo ? "v" : "a"}:${src}`;
+    if (openingPrefetchKeyRef.current === key) return;
+    openingPrefetchKeyRef.current = key;
+
+    const el = useVideo
+      ? document.createElement("video")
+      : document.createElement("audio");
+    // Видео тяжёлое — preload metadata (начало файла). Аудио — full preload.
+    el.preload = useVideo ? "metadata" : "auto";
+    el.muted = true;
+    el.src = src;
+    el.load();
+    return () => {
+      el.removeAttribute("src");
+      try {
+        el.load();
+      } catch {
+        // ignore
+      }
+    };
+  }, [
+    isOpeningMode,
+    game.nextRoundPrefetch?.questionAudio,
+    game.nextRoundPrefetch?.questionVideo,
+    game.currentRound,
+    room.id,
+    room.settings.withVideo,
   ]);
 
   useEffect(() => {

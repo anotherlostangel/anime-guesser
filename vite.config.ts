@@ -13,6 +13,11 @@ function copyPublicData(): Plugin {
     mkdirSync(dest, { recursive: true });
     cpSync(src, dest, { recursive: true });
   };
+  const copyFileIfExists = (relativeSrc: string, relativeDest: string): void => {
+    const src = resolve(__dirname, relativeSrc);
+    if (!existsSync(src)) return;
+    cpSync(src, resolve(__dirname, relativeDest));
+  };
 
   return {
     name: "copy-public-data",
@@ -21,6 +26,7 @@ function copyPublicData(): Plugin {
       copyDirIfExists("public/data", "dist/data");
       copyDirIfExists("public/avatars", "dist/avatars");
       copyDirIfExists("public/openings/data", "dist/openings/data");
+      copyFileIfExists("public/favicon.svg", "dist/favicon.svg");
     },
   };
 }
@@ -45,7 +51,7 @@ export default defineConfig({
     }),
     VitePWA({
       registerType: "autoUpdate",
-      includeAssets: ["data/anime.json", "openings/data/anime.json"],
+      includeAssets: ["favicon.svg", "data/anime.json", "openings/data/anime.json"],
       manifest: {
         name: "Anime Quiz Arena",
         short_name: "AnimeQuiz",
@@ -55,7 +61,14 @@ export default defineConfig({
         display: "standalone",
         start_url: "/",
         scope: "/",
-        icons: [],
+        icons: [
+          {
+            src: "/favicon.svg",
+            sizes: "any",
+            type: "image/svg+xml",
+            purpose: "any maskable",
+          },
+        ],
       },
       workbox: {
         // Не precache-им гигантские .br/.gz сейблинги и сам датасет вопросов.
@@ -76,16 +89,6 @@ export default defineConfig({
             },
           },
           {
-            // Опенинги — Range-запросы, лучше StaleWhileRevalidate.
-            urlPattern: /\/api\/opening-media\/.+$/,
-            handler: "StaleWhileRevalidate",
-            options: {
-              cacheName: "afg-openings",
-              cacheableResponse: { statuses: [0, 200, 206] },
-              rangeRequests: true,
-            },
-          },
-          {
             // Метаданные тайтлов и dataset — обновляем фоном, но
             // показываем последние известные.
             urlPattern: /\/(api\/dataset|data\/anime\.json|openings\/data\/anime\.json)$/,
@@ -94,6 +97,12 @@ export default defineConfig({
               cacheName: "afg-meta",
               cacheableResponse: { statuses: [0, 200] },
             },
+          },
+          {
+            // Опенинги (Range-видео) — пропускаем мимо SW: NetworkOnly,
+            // чтобы браузер сам делал Range-запросы напрямую к серверу.
+            urlPattern: /\/api\/opening-media\/.+$/,
+            handler: "NetworkOnly",
           },
         ],
       },

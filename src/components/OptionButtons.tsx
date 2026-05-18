@@ -49,7 +49,6 @@ export default function OptionButtons({
               index: index + 1,
             })}
           >
-            {index < 4 && <span className="option__hotkey" aria-hidden="true">{index + 1}</span>}
             <span className="option__title">{option.titleRu}</span>
           </button>
         );

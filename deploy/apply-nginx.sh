@@ -18,6 +18,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd)"
 SRC="${SCRIPT_DIR}/nginx/anime.lorxray.ru.conf"
+SNIPPET_SRC="${SCRIPT_DIR}/nginx/anime-security-headers.conf"
+SNIPPET_DEST="/etc/nginx/snippets/anime-security-headers.conf"
 DEST="/etc/nginx/sites-available/anime.lorxray.ru"
 ENABLED="/etc/nginx/sites-enabled/anime.lorxray.ru"
 TS="$(date +%Y%m%d-%H%M%S)"
@@ -30,12 +32,19 @@ fi
 
 # Запускаем все привилегированные действия одним sudo-вызовом,
 # чтобы не дёргать пароль несколько раз.
-sudo bash -s -- "${SRC}" "${DEST}" "${ENABLED}" "${BACKUP}" <<'PRIV'
+sudo bash -s -- "${SRC}" "${DEST}" "${ENABLED}" "${BACKUP}" "${SNIPPET_SRC}" "${SNIPPET_DEST}" <<'PRIV'
 set -euo pipefail
 SRC="$1"
 DEST="$2"
 ENABLED="$3"
 BACKUP="$4"
+SNIPPET_SRC="$5"
+SNIPPET_DEST="$6"
+
+mkdir -p "$(dirname "${SNIPPET_DEST}")"
+if [[ -f "${SNIPPET_SRC}" ]]; then
+    install -o root -g root -m 644 "${SNIPPET_SRC}" "${SNIPPET_DEST}"
+fi
 
 install -o root -g root -m 644 "${SRC}" "${DEST}.new"
 

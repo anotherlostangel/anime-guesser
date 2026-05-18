@@ -230,9 +230,9 @@ body {
   transform: scaleX(0);
   pointer-events: none;
   box-shadow: 0 -1px 6px rgba(255, 138, 61, 0.45);
-  /* transform обновляется каждый кадр RAF — transition сделает движение
-     визуально плавным даже на низком frame-rate. */
-  transition: transform 120ms linear;
+  /* transform обновляется каждый кадр RAF напрямую через ref —
+     никаких transition, чтобы движение не «ступенчатилось». */
+  will-change: transform;
 }
 
 .game__layout {
@@ -625,28 +625,13 @@ body {
   border-radius: var(--radius);
   padding: 14px 18px;
   display: flex;
-  gap: 12px;
+  gap: 0;
   align-items: center;
   cursor: pointer;
   text-align: left;
   height: 100%;
   min-width: 0;
   transition: border-color 0.2s ease, transform 0.2s ease, background 0.2s ease;
-}
-
-.option__hotkey {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.06);
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 600;
-  font-family: var(--mono-font, ui-monospace, monospace);
 }
 
 .option:hover:not(:disabled) {
@@ -2027,6 +2012,17 @@ body {
 
   .multiplayer__invite-btn--pulse {
     animation: none;
+  }
+
+  /* Универсальное правило: отключаем все ненужные эффекты
+     для пользователей с настройкой системы. */
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
   }
 }
 

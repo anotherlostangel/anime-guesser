@@ -1,0 +1,9 @@
+[Unit]
+Description=AFG: SQLite backup
+After=anime-frame-guesser.service
+
+[Service]
+Type=oneshot
+User=lorxray
+Group=lorxray
+ExecStart=/mnt/anime/temp3/anime-frame-guesser/deploy/sqlite-backup.sh

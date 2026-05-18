@@ -57,6 +57,10 @@ export type MultiplayerGame = {
   finishedAt: number | null;
   isPaused: boolean;
   pauseUntilAt: number | null;
+  nextRoundPrefetch?: {
+    questionAudio: string;
+    questionVideo: string;
+  } | null;
 };
 
 export type MultiplayerRoomSettings = {

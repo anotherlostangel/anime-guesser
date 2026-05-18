@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <rect width="64" height="64" rx="14" fill="#0d0d0d"/>
+  <rect x="6" y="6" width="52" height="52" rx="11" fill="none" stroke="#ff8a3d" stroke-width="3"/>
+  <text x="32" y="42" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif"
+        font-size="30" font-weight="700" fill="#ffb070">A</text>
+</svg>

@@ -319,7 +319,10 @@ const FRAME_SYNC_SCHEDULE_LEAD_MS = 350;
 const OPENING_SYNC_FALLBACK_TIMEOUT_MS = 8000;
 const OPENING_SYNC_FIRST_ROUND_FALLBACK_TIMEOUT_MS = 8000;
 const OPENING_SYNC_SCHEDULE_LEAD_MS = 900;
-const OPENING_SYNC_FIRST_ROUND_SCHEDULE_LEAD_MS = 1800;
+// Первый раунд опенингов: у клиентов холодный HTTP-кэш, медиа надо
+// скачать до старта. Префетча для первого раунда у нас пока нет, так
+// что даём больше времени, чем для последующих (там работает префетч).
+const OPENING_SYNC_FIRST_ROUND_SCHEDULE_LEAD_MS = 3500;
 const OPENING_CLIP_DURATION_DEFAULT_SEC = 5;
 const OPENING_CLIP_DURATION_MIN_SEC = 1;
 const OPENING_CLIP_DURATION_MAX_SEC = 60;
@@ -1027,6 +1030,20 @@ function roomSnapshot(
     kickedByInviteVersion[kicked.userId] = kicked.inviteVersion;
   }
 
+  // Раскрываем клиенту минимум — только URL медиа следующего раунда,
+  // чтобы он мог начать тянуть байты в HTTP-кэш ещё до того, как сервер
+  // скомандует переход. correctAnimeId и optionAnimeIds НЕ раскрываются.
+  let nextRoundPrefetch: { questionAudio: string; questionVideo: string } | null = null;
+  if (runtime && runtime.gameMode === "opening") {
+    const next = runtime.rounds[runtime.currentRound + 1];
+    if (next) {
+      nextRoundPrefetch = {
+        questionAudio: typeof next.questionAudio === "string" ? next.questionAudio : "",
+        questionVideo: typeof next.questionVideo === "string" ? next.questionVideo : "",
+      };
+    }
+  }
+
   const game =
     runtime === null
       ? null
@@ -1058,6 +1075,7 @@ function roomSnapshot(
           finishedAt: runtime.finishedAt,
           isPaused: runtime.isPaused,
           pauseUntilAt: runtime.pauseUntilAt,
+          nextRoundPrefetch,
         };
 
   return {
@@ -1332,11 +1350,11 @@ async function invitedRoomsForUser(
 //   RoomWithRelations — переиспользуем уже загруженную комнату, без findRoomByUserId.
 type KnownRoom = RoomWithRelations | null | undefined;
 
-async function emitUserSync(
+async function buildUserSyncPayload(
   userId: string,
   knownRoom: KnownRoom = undefined,
   roomCache: Map<string, RoomWithRelations | null> = new Map()
-): Promise<void> {
+): Promise<UserSyncPayload> {
   let userRoom: RoomWithRelations | null;
   if (knownRoom !== undefined) {
     userRoom = knownRoom;
@@ -1346,11 +1364,23 @@ async function emitUserSync(
   if (userRoom) roomCache.set(userRoom.id, userRoom);
 
   const invites = await invitedRoomsForUser(userId, userRoom?.id ?? null, roomCache);
-  const payload: UserSyncPayload = {
+  return {
     serverNow: Date.now(),
     myRoom: userRoom ? roomSnapshot(userRoom, userId) : null,
     invitedRooms: invites,
   };
+}
+
+async function userSyncPayload(userId: string): Promise<UserSyncPayload> {
+  return buildUserSyncPayload(userId);
+}
+
+async function emitUserSync(
+  userId: string,
+  knownRoom: KnownRoom = undefined,
+  roomCache: Map<string, RoomWithRelations | null> = new Map()
+): Promise<void> {
+  const payload = await buildUserSyncPayload(userId, knownRoom, roomCache);
   io.to(userChannel(userId)).emit("multiplayer:sync", payload);
 }
 
@@ -4040,11 +4070,27 @@ async function bootstrap(): Promise<void> {
     }
   );
 
-  const tick = setInterval(() => {
-    void tickRoomRuntimes().catch((error) => {
-      app.log.error(error);
-    });
-  }, 500);
+  // Адаптивный tick: 500 мс пока есть активные runtime,
+  // 2.5 с в idle (только presence-sweep и housekeeping).
+  let currentTickInterval = 500;
+  let tick: NodeJS.Timeout;
+  const scheduleTick = (intervalMs: number) => {
+    if (tick) clearInterval(tick);
+    currentTickInterval = intervalMs;
+    tick = setInterval(() => {
+      void tickRoomRuntimes()
+        .catch((error) => {
+          app.log.error(error);
+        })
+        .finally(() => {
+          const targetMs = runtimeGames.size > 0 ? 500 : 2500;
+          if (targetMs !== currentTickInterval) {
+            scheduleTick(targetMs);
+          }
+        });
+    }, intervalMs);
+  };
+  scheduleTick(500);
 
   app.addHook("onClose", async () => {
     clearInterval(tick);
