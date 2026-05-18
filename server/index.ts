@@ -99,6 +99,8 @@ type PublicUser = {
   id: string;
   login: string | null;
   nickname: string;
+  email: string | null;
+  emailVerified: boolean;
   avatarId: string;
   isGuest: boolean;
 };
@@ -764,6 +766,8 @@ function serializeUser(user: User): PublicUser {
     id: user.id,
     login: displayLogin,
     nickname: displayLogin,
+    email: user.email ?? null,
+    emailVerified: user.emailVerified,
     avatarId: sanitizeAvatarValue(user.avatarId),
     isGuest: user.isGuest,
   };
@@ -3020,6 +3024,199 @@ async function bootstrap(): Promise<void> {
       reply.send({
         user: serializeUser(updatedUser),
       });
+    }
+  );
+
+  // --- Смена никнейма (без подтверждения) ----------------------------------
+  app.post(
+    "/api/auth/profile/nickname",
+    { preHandler: requireAuth },
+    async (request: AuthRequest, reply: FastifyReply) => {
+      const body = roomActionInput(request);
+      const nicknameRaw = typeof body.nickname === "string" ? body.nickname : "";
+      const nicknameError = validateNickname(nicknameRaw);
+      if (nicknameError) {
+        reply.status(400).send({ error: nicknameError });
+        return;
+      }
+      const currentUser = request.authUser!;
+      if (currentUser.isGuest) {
+        reply.status(403).send({ error: "Гости не могут менять никнейм." });
+        return;
+      }
+      const nickname = normalizeNickname(nicknameRaw, "user");
+
+      const taken = await prisma.user.findUnique({
+        where: { nickname },
+        select: { id: true },
+      });
+      if (taken && taken.id !== currentUser.id) {
+        reply.status(409).send({ error: "Никнейм занят." });
+        return;
+      }
+
+      const updatedUser = await prisma.user.update({
+        where: { id: currentUser.id },
+        data: { nickname, lastSeenAt: new Date() },
+      });
+
+      const room = await findRoomByUserId(currentUser.id);
+      if (room) {
+        markRoomActivity(room.id);
+        await emitRoomSync(room.id);
+      } else {
+        await emitUserSync(currentUser.id);
+      }
+
+      reply.send({ user: serializeUser(updatedUser) });
+    }
+  );
+
+  // --- Смена пароля через код на привязанный email --------------------------
+  // Поток: profile/password/start (только авторизованный, шлёт код)
+  //        → profile/password/verify { code, newPassword } (меняет hash).
+  // Новый пароль вводится только на шаге verify — до этого момента
+  // мы ничего парольного в БД не храним.
+  app.post(
+    "/api/auth/profile/password/start",
+    { preHandler: requireAuth },
+    async (request: AuthRequest, reply: FastifyReply) => {
+      const currentUser = request.authUser!;
+      if (currentUser.isGuest) {
+        reply.status(403).send({ error: "Гости не могут менять пароль." });
+        return;
+      }
+      const account = await prisma.user.findUnique({ where: { id: currentUser.id } });
+      if (!account || !account.email) {
+        reply.status(400).send({ error: "К аккаунту не привязан email." });
+        return;
+      }
+
+      const recent = await prisma.emailVerificationCode.findFirst({
+        where: { email: account.email, purpose: "password-change" },
+        orderBy: { createdAt: "desc" },
+        select: { createdAt: true },
+      });
+      if (
+        recent &&
+        Date.now() - recent.createdAt.getTime() < EMAIL_CODE_RESEND_COOLDOWN_MS
+      ) {
+        reply.status(429).send({
+          error: `Подождите ${Math.ceil(EMAIL_CODE_RESEND_COOLDOWN_MS / 1000)} с перед повторной отправкой.`,
+        });
+        return;
+      }
+
+      const code = generateOtpCode();
+      const codeHash = hashOtpCode(code);
+      await prisma.emailVerificationCode.deleteMany({
+        where: { email: account.email, purpose: "password-change" },
+      });
+      await prisma.emailVerificationCode.create({
+        data: {
+          email: account.email,
+          codeHash,
+          purpose: "password-change",
+          payload: JSON.stringify({ userId: account.id }),
+          expiresAt: new Date(Date.now() + EMAIL_CODE_TTL_MS),
+        },
+      });
+
+      const { subject, html, text } = buildVerificationEmail(code);
+      try {
+        await sendEmail({ to: account.email, subject, html, text });
+      } catch (error) {
+        app.log.error(error);
+        reply.status(502).send({ error: "Не удалось отправить письмо. Попробуйте позже." });
+        return;
+      }
+      reply.send({
+        ok: true,
+        email: account.email,
+        expiresInSec: Math.floor(EMAIL_CODE_TTL_MS / 1000),
+      });
+    }
+  );
+
+  app.post(
+    "/api/auth/profile/password/verify",
+    { preHandler: requireAuth },
+    async (request: AuthRequest, reply: FastifyReply) => {
+      const currentUser = request.authUser!;
+      if (currentUser.isGuest) {
+        reply.status(403).send({ error: "Гости не могут менять пароль." });
+        return;
+      }
+      const body = roomActionInput(request);
+      const codeRaw = typeof body.code === "string" ? body.code : "";
+      const code = codeRaw.replace(/\D/g, "");
+      const newPassword = typeof body.newPassword === "string" ? body.newPassword : "";
+
+      if (code.length !== 6) {
+        reply.status(400).send({ error: "Введите 6-значный код." });
+        return;
+      }
+      const passwordError = validatePassword(newPassword);
+      if (passwordError) {
+        reply.status(400).send({ error: passwordError });
+        return;
+      }
+
+      const account = await prisma.user.findUnique({ where: { id: currentUser.id } });
+      if (!account || !account.email) {
+        reply.status(400).send({ error: "К аккаунту не привязан email." });
+        return;
+      }
+
+      const record = await prisma.emailVerificationCode.findFirst({
+        where: { email: account.email, purpose: "password-change" },
+        orderBy: { createdAt: "desc" },
+      });
+      if (!record) {
+        reply.status(404).send({ error: "Код не запрашивался или истёк." });
+        return;
+      }
+      if (record.expiresAt.getTime() < Date.now()) {
+        await prisma.emailVerificationCode.delete({ where: { id: record.id } });
+        reply.status(410).send({ error: "Код истёк. Запросите новый." });
+        return;
+      }
+      if (record.attempts >= EMAIL_CODE_MAX_ATTEMPTS) {
+        await prisma.emailVerificationCode.delete({ where: { id: record.id } });
+        reply.status(429).send({ error: "Слишком много попыток. Запросите новый код." });
+        return;
+      }
+      // Защита от подмены: payload должен указывать на текущего юзера.
+      try {
+        const payload = JSON.parse(record.payload) as { userId?: string };
+        if (payload.userId !== account.id) {
+          reply.status(403).send({ error: "Код не подходит для этого аккаунта." });
+          return;
+        }
+      } catch {
+        await prisma.emailVerificationCode.delete({ where: { id: record.id } });
+        reply.status(400).send({ error: "Повреждённый запрос. Запросите код заново." });
+        return;
+      }
+      if (hashOtpCode(code) !== record.codeHash) {
+        await prisma.emailVerificationCode.update({
+          where: { id: record.id },
+          data: { attempts: { increment: 1 } },
+        });
+        reply.status(400).send({
+          error: `Неверный код. Осталось попыток: ${EMAIL_CODE_MAX_ATTEMPTS - record.attempts - 1}.`,
+        });
+        return;
+      }
+
+      const passwordHash = await hashPassword(newPassword);
+      await prisma.user.update({
+        where: { id: account.id },
+        data: { passwordHash, lastSeenAt: new Date() },
+      });
+      await prisma.emailVerificationCode.delete({ where: { id: record.id } });
+
+      reply.send({ ok: true });
     }
   );
 

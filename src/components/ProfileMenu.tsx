@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  authValidation,
+  startPasswordChange,
   updateProfileAvatar,
+  updateProfileNickname,
+  verifyPasswordChange,
   type AuthUser,
 } from "../lib/auth";
 import {
@@ -51,11 +55,23 @@ export default function ProfileMenu({ user, onUpdated }: ProfileMenuProps) {
 
   const rootRef = useRef<HTMLDivElement | null>(null);
 
+  const [nicknameDraft, setNicknameDraft] = useState(user.nickname);
+  const [nicknameSaving, setNicknameSaving] = useState(false);
+
+  type PasswordStep = "idle" | "code-sent";
+  const [passwordStep, setPasswordStep] = useState<PasswordStep>("idle");
+  const [passwordStarting, setPasswordStarting] = useState(false);
+  const [passwordVerifying, setPasswordVerifying] = useState(false);
+  const [passwordCode, setPasswordCode] = useState("");
+  const [passwordNew, setPasswordNew] = useState("");
+  const [passwordCodeEmail, setPasswordCodeEmail] = useState<string | null>(null);
+
   useEffect(() => {
     const draft = createDraftFromAvatarId(user.avatarId);
     setSelectedAvatarId(draft.selectedAvatarId);
     setCustomAvatarDataUrl(draft.customAvatarDataUrl);
-  }, [user.avatarId]);
+    setNicknameDraft(user.nickname);
+  }, [user.avatarId, user.nickname]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -144,6 +160,70 @@ export default function ProfileMenu({ user, onUpdated }: ProfileMenuProps) {
     }
   }
 
+  const isVerifiedAccount = !user.isGuest;
+
+  async function handleNicknameSave(): Promise<void> {
+    const trimmed = nicknameDraft.trim();
+    if (trimmed === user.nickname) {
+      setInfo(t.noChanges);
+      setError(null);
+      return;
+    }
+    setNicknameSaving(true);
+    setError(null);
+    setInfo(null);
+    try {
+      const updatedUser = await updateProfileNickname({ nickname: trimmed });
+      onUpdated(updatedUser);
+      setInfo(t.nicknameUpdated);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setNicknameSaving(false);
+    }
+  }
+
+  async function handlePasswordStart(): Promise<void> {
+    setPasswordStarting(true);
+    setError(null);
+    setInfo(null);
+    try {
+      const result = await startPasswordChange();
+      setPasswordCodeEmail(result.email);
+      setPasswordStep("code-sent");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setPasswordStarting(false);
+    }
+  }
+
+  async function handlePasswordVerify(): Promise<void> {
+    setPasswordVerifying(true);
+    setError(null);
+    setInfo(null);
+    try {
+      await verifyPasswordChange({ code: passwordCode, newPassword: passwordNew });
+      setPasswordStep("idle");
+      setPasswordCode("");
+      setPasswordNew("");
+      setPasswordCodeEmail(null);
+      setInfo(t.passwordUpdated);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setPasswordVerifying(false);
+    }
+  }
+
+  function cancelPasswordChange() {
+    setPasswordStep("idle");
+    setPasswordCode("");
+    setPasswordNew("");
+    setPasswordCodeEmail(null);
+    setError(null);
+  }
+
   return (
     <div className="profile-menu" ref={rootRef}>
       <button
@@ -227,6 +307,115 @@ export default function ProfileMenu({ user, onUpdated }: ProfileMenuProps) {
                 </button>
               </div>
             </div>
+          )}
+
+          {isVerifiedAccount && (
+            <>
+              <div className="profile-menu__divider" />
+
+              <div className="menu__label">{t.nicknameSectionTitle}</div>
+              <label className="auth__field">
+                <span>{t.nicknameLabel}</span>
+                <input
+                  className="menu__input"
+                  value={nicknameDraft}
+                  onChange={(event) => setNicknameDraft(event.target.value)}
+                  minLength={authValidation.nicknameMin}
+                  maxLength={authValidation.nicknameMax}
+                />
+              </label>
+              <div className="profile-menu__actions">
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => void handleNicknameSave()}
+                  disabled={nicknameSaving || nicknameDraft.trim() === user.nickname}
+                >
+                  {nicknameSaving ? t.saving : t.nicknameSaveButton}
+                </button>
+              </div>
+
+              <div className="profile-menu__divider" />
+
+              <div className="menu__label">{t.passwordSectionTitle}</div>
+              {passwordStep === "idle" && (
+                <>
+                  <p className="menu__hint">
+                    {interpolate(t.passwordSectionHint, { email: user.email ?? "" })}
+                  </p>
+                  <div className="profile-menu__actions">
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => void handlePasswordStart()}
+                      disabled={passwordStarting}
+                    >
+                      {passwordStarting ? t.passwordStarting : t.passwordStartButton}
+                    </button>
+                  </div>
+                </>
+              )}
+              {passwordStep === "code-sent" && (
+                <>
+                  <p className="menu__hint">
+                    {interpolate(t.passwordSectionHint, {
+                      email: passwordCodeEmail ?? user.login ?? "",
+                    })}
+                  </p>
+                  <label className="auth__field">
+                    <span>{t.passwordCodeLabel}</span>
+                    <input
+                      className="menu__input"
+                      value={passwordCode}
+                      onChange={(event) =>
+                        setPasswordCode(
+                          event.target.value.replace(/\D/g, "").slice(0, 6)
+                        )
+                      }
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      pattern="\d{6}"
+                      maxLength={6}
+                      placeholder="123456"
+                    />
+                  </label>
+                  <label className="auth__field">
+                    <span>{t.passwordNewLabel}</span>
+                    <input
+                      type="password"
+                      className="menu__input"
+                      value={passwordNew}
+                      onChange={(event) => setPasswordNew(event.target.value)}
+                      minLength={authValidation.passwordMin}
+                      maxLength={authValidation.passwordMax}
+                      autoComplete="new-password"
+                    />
+                  </label>
+                  <div className="profile-menu__actions">
+                    <button
+                      type="button"
+                      className="btn btn--primary"
+                      onClick={() => void handlePasswordVerify()}
+                      disabled={
+                        passwordVerifying ||
+                        passwordCode.length !== 6 ||
+                        passwordNew.length < authValidation.passwordMin
+                      }
+                    >
+                      {passwordVerifying ? t.passwordVerifying : t.passwordVerifyButton}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn--ghost"
+                      onClick={cancelPasswordChange}
+                      disabled={passwordVerifying}
+                    >
+                      {t.passwordCancelButton}
+                    </button>
+                  </div>
+                </>
+              )}
+            </>
           )}
 
           {error && <div className="auth__error">{error}</div>}

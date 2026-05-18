@@ -10,6 +10,8 @@ export type AuthUser = {
   id: string;
   login: string | null;
   nickname: string;
+  email: string | null;
+  emailVerified: boolean;
   avatarId: string;
   isGuest: boolean;
 };
@@ -43,6 +45,8 @@ type AuthSessionEnvelope = {
       id: string;
       login: string | null;
       nickname: string;
+      email?: string | null;
+      emailVerified?: boolean;
       avatarId: string;
       isGuest: boolean;
     };
@@ -102,6 +106,8 @@ function parseUser(rawUser: {
   id: string;
   login: string | null;
   nickname: string;
+  email?: string | null;
+  emailVerified?: boolean;
   avatarId: string;
   isGuest: boolean;
 }): AuthUser {
@@ -117,11 +123,17 @@ function parseUser(rawUser: {
     typeof rawUser.avatarId === "string" && rawUser.avatarId.trim().length > 0
       ? rawUser.avatarId
       : pickAvatarFromSeed(safeLogin || rawUser.id);
+  const email =
+    typeof rawUser.email === "string" && rawUser.email.trim().length > 0
+      ? rawUser.email
+      : null;
 
   return {
     id: rawUser.id,
     login: safeLogin || null,
     nickname: safeNickname,
+    email,
+    emailVerified: Boolean(rawUser.emailVerified),
     avatarId,
     isGuest: rawUser.isGuest,
   };
@@ -256,6 +268,39 @@ export async function updateProfileAvatar(input: {
     }),
   });
   return parseUser(envelope.user);
+}
+
+export async function updateProfileNickname(input: {
+  nickname: string;
+}): Promise<AuthUser> {
+  const envelope = await requestJson<AuthUserEnvelope>("/api/auth/profile/nickname", {
+    method: "POST",
+    body: JSON.stringify({ nickname: input.nickname.trim() }),
+  });
+  return parseUser(envelope.user);
+}
+
+export async function startPasswordChange(): Promise<{
+  email: string;
+  expiresInSec: number;
+}> {
+  return requestJson<{ ok: true; email: string; expiresInSec: number }>(
+    "/api/auth/profile/password/start",
+    { method: "POST", body: JSON.stringify({}) }
+  );
+}
+
+export async function verifyPasswordChange(input: {
+  code: string;
+  newPassword: string;
+}): Promise<void> {
+  await requestJson<{ ok: true }>("/api/auth/profile/password/verify", {
+    method: "POST",
+    body: JSON.stringify({
+      code: input.code.trim(),
+      newPassword: input.newPassword,
+    }),
+  });
 }
 
 export function logoutSession(): void {

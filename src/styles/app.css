@@ -1159,6 +1159,12 @@ body {
   padding: 10px 12px;
 }
 
+.profile-menu__divider {
+  height: 1px;
+  background: rgba(255, 255, 255, 0.08);
+  margin: 16px 0 6px;
+}
+
 .auth__tabs {
   display: flex;
   gap: 10px;
