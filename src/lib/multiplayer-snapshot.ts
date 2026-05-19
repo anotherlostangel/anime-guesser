@@ -1,5 +1,5 @@
 export type MultiplayerSnapshotPhase = "answering" | "reveal" | "finished";
-export type MultiplayerGameMode = "frame" | "opening";
+export type MultiplayerGameMode = "frame" | "opening" | "character";
 
 export type MultiplayerRuntimeRound = {
   questionIndex: number;
@@ -10,6 +10,8 @@ export type MultiplayerRuntimeRound = {
   mediaStartAt?: number | null;
   mediaClipStartSec?: number;
   mediaClipDurationSec?: number;
+  characterName?: string;
+  characterImage?: string;
   correctAnimeId: string;
   optionAnimeIds: string[];
 };
@@ -23,6 +25,8 @@ export type MultiplayerSnapshotRound = {
   mediaStartAt?: number | null;
   mediaClipStartSec?: number;
   mediaClipDurationSec?: number;
+  characterName?: string;
+  characterImage?: string;
   correctAnimeId?: string;
   optionAnimeIds: string[];
 };
@@ -75,6 +79,12 @@ export function sanitizeMultiplayerRoundsForClient(input: {
         typeof round.mediaClipDurationSec === "number"
           ? round.mediaClipDurationSec
           : 0,
+      ...(typeof round.characterName === "string"
+        ? { characterName: round.characterName }
+        : {}),
+      ...(typeof round.characterImage === "string"
+        ? { characterImage: round.characterImage }
+        : {}),
       ...(input.phase !== "answering"
         ? { correctAnimeId: round.correctAnimeId }
         : {}),

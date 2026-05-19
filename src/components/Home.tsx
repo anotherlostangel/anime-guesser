@@ -3,6 +3,7 @@ import { i18n } from "../lib/i18n";
 type HomeProps = {
   onOpenFrameMode: () => void;
   onOpenOpeningMode: () => void;
+  onOpenCharacterMode: () => void;
   onOpenTierList: () => void;
   onOpenMultiplayer: () => void;
 };
@@ -19,6 +20,7 @@ type ModeCard = {
 export default function Home({
   onOpenFrameMode,
   onOpenOpeningMode,
+  onOpenCharacterMode,
   onOpenTierList,
   onOpenMultiplayer,
 }: HomeProps) {
@@ -39,6 +41,14 @@ export default function Home({
       meta: "Соло",
       className: "home__mode-card home__mode-card--opening",
       onClick: onOpenOpeningMode,
+    },
+    {
+      key: "character",
+      title: "Угадай по персонажу",
+      description: "Имя персонажа и 4 варианта аниме.",
+      meta: "Соло",
+      className: "home__mode-card home__mode-card--character",
+      onClick: onOpenCharacterMode,
     },
     {
       key: "multi",

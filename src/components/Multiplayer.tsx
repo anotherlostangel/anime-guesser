@@ -372,9 +372,40 @@ export default function Multiplayer({
         videoSound: room.settings.videoSound,
         clipStartMode: room.settings.clipStartMode,
         clipDurationSec: room.settings.clipDurationSec,
+        characterShowImageFromStart: room.settings.characterShowImageFromStart,
+        characterPositionLimit: room.settings.characterPositionLimit,
         questionLimit: room.settings.questionLimit,
         // selectedAnimeIds сознательно НЕ передаём: бэк, увидев смену gameMode,
         // сам сбрасывает выбор на весь пул нового режима.
+      })
+    );
+  }
+
+  function handleCharacterSettingsChange(
+    room: MultiplayerRoom,
+    updates: { characterShowImageFromStart?: boolean; characterPositionLimit?: number | null }
+  ) {
+    void runAction(() =>
+      updateRoomTimers({
+        roomId: room.id,
+        ownerUserId: user.id,
+        answerTimerSec: room.settings.answerTimerSec,
+        revealTimerSec: room.settings.revealTimerSec,
+        gameMode: room.settings.gameMode,
+        quickFrameMode: room.settings.quickFrameMode,
+        quickFrameDurationMs: room.settings.quickFrameDurationMs,
+        withVideo: room.settings.withVideo,
+        videoSound: room.settings.videoSound,
+        clipStartMode: room.settings.clipStartMode,
+        clipDurationSec: room.settings.clipDurationSec,
+        characterShowImageFromStart:
+          updates.characterShowImageFromStart ?? room.settings.characterShowImageFromStart,
+        characterPositionLimit:
+          "characterPositionLimit" in updates
+            ? updates.characterPositionLimit ?? null
+            : room.settings.characterPositionLimit,
+        questionLimit: room.settings.questionLimit,
+        selectedAnimeIds: room.settings.selectedAnimeIds,
       })
     );
   }
@@ -779,6 +810,9 @@ export default function Multiplayer({
               )
             }
             onModeChange={(gameMode) => handleRoomModeChange(myRoom, gameMode)}
+            onCharacterSettingsChange={(updates) =>
+              handleCharacterSettingsChange(myRoom, updates)
+            }
             knownProfiles={onlinePlayers}
             playerSearch={playerSearch}
             setPlayerSearch={setPlayerSearch}
@@ -832,6 +866,10 @@ type LobbyViewProps = {
     clipDurationSec?: number
   ) => void;
   onModeChange: (gameMode: MultiplayerGameMode) => void;
+  onCharacterSettingsChange: (updates: {
+    characterShowImageFromStart?: boolean;
+    characterPositionLimit?: number | null;
+  }) => void;
 };
 
 function LobbyView({
@@ -853,6 +891,7 @@ function LobbyView({
   onInvitePlayer,
   onSettingsChange,
   onModeChange,
+  onCharacterSettingsChange,
 }: LobbyViewProps) {
   const invitePath = isOwner && room.invite ? buildInvitePath(room) : null;
 
@@ -1038,6 +1077,16 @@ function LobbyView({
                 disabled={!isOwner || room.settings.gameMode === "opening"}
               >
                 Опенинги
+              </button>
+              <button
+                type="button"
+                className={
+                  room.settings.gameMode === "character" ? "chip chip--active" : "chip"
+                }
+                onClick={() => onModeChange("character")}
+                disabled={!isOwner || room.settings.gameMode === "character"}
+              >
+                Персонажи
               </button>
             </div>
           </div>
@@ -1431,6 +1480,46 @@ function LobbyView({
               </div>
             </div>
           )}
+
+          {room.settings.gameMode === "character" && (
+            <div className="multiplayer__timer-item">
+              <div className="menu__label">Персонажи</div>
+              <label className="menu__title-item">
+                <input
+                  type="checkbox"
+                  checked={room.settings.characterShowImageFromStart}
+                  onChange={(event) =>
+                    onCharacterSettingsChange({
+                      characterShowImageFromStart: event.target.checked,
+                    })
+                  }
+                  disabled={!isOwner}
+                />
+                <span>Показывать картинку сразу</span>
+              </label>
+
+              <div className="multiplayer__presets">
+                {[30, 50, null].map((preset) => {
+                  const key = preset === null ? "all" : String(preset);
+                  const label = preset === null ? "Все" : `Топ-${preset}`;
+                  const active = (room.settings.characterPositionLimit ?? null) === preset;
+                  return (
+                    <button
+                      key={`character-pool-${key}`}
+                      type="button"
+                      className={active ? "chip chip--active" : "chip"}
+                      onClick={() =>
+                        onCharacterSettingsChange({ characterPositionLimit: preset })
+                      }
+                      disabled={!isOwner || active}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
         <div className="multiplayer__actions">
           {isOwner && (
@@ -1620,6 +1709,7 @@ function GameView({
   const game = room.game;
   if (!game) return null;
   const isOpeningMode = game.gameMode === "opening";
+  const isCharacterMode = game.gameMode === "character";
   const syncDebugEnabled = useMemo(() => loadMultiplayerSyncDebugEnabled(), []);
   const [nowMs, setNowMs] = useState(() => getServerSyncedNowMs());
   const [frameStatus, setFrameStatus] = useState<"loading" | "ready" | "error">("loading");
@@ -2328,6 +2418,22 @@ function GameView({
         </aside>
 
         <div className="game__main">
+          {isCharacterMode ? (
+            <div className="character-stage" aria-live="polite">
+              <div className="character-stage__name">
+                {currentRound.characterName ?? ""}
+              </div>
+              {(room.settings.characterShowImageFromStart ||
+                game.phase !== "answering") && currentRound.characterImage && (
+                <img
+                  className="character-stage__image"
+                  src={currentRound.characterImage}
+                  alt={currentRound.characterName ?? "character"}
+                  loading="eager"
+                />
+              )}
+            </div>
+          ) : (
           <div className="game__frame" aria-live="polite">
             {!isOpeningMode && (
               <>
@@ -2377,6 +2483,7 @@ function GameView({
               </>
              )}
           </div>
+          )}
 
           {syncDebugEnabled && (
             <div className="multiplayer-sync-debug" aria-live="off">

@@ -1,6 +1,7 @@
 # Exclude frame images from source/build paths and any nested frames dir.
 public/frames/
 public/openings/
+public/characters/
 dist/frames/
 **/frames/
 
@@ -28,3 +29,6 @@ scripts/openings/.cache/
 scripts/openings/__pycache__/
 public/openings/data/download.progress.json
 public/openings/data/audio.progress.json
+
+# Characters runtime artifacts.
+scripts/characters/__pycache__/

@@ -28,6 +28,8 @@ function makeRoom(mode: "frame" | "opening", inviteCode: string): MultiplayerRoo
       videoSound: true,
       clipStartMode: "from_start",
       clipDurationSec: 5,
+      characterShowImageFromStart: false,
+      characterPositionLimit: 30,
       questionLimit: 20,
       maxPlayers: 99,
       selectedAnimeIds: [],

@@ -26,6 +26,17 @@ type AvatarDraft = {
   customAvatarDataUrl: string | null;
 };
 
+// "alex@example.com" → "a***x@example.com"; короткий локал — "a***@".
+function maskEmail(email: string | null | undefined): string {
+  if (!email) return "";
+  const at = email.indexOf("@");
+  if (at < 0) return email;
+  const local = email.slice(0, at);
+  const domain = email.slice(at);
+  if (local.length <= 2) return `${local[0] ?? "*"}***${domain}`;
+  return `${local[0]}***${local[local.length - 1]}${domain}`;
+}
+
 function createDraftFromAvatarId(avatarId: string): AvatarDraft {
   if (isCustomAvatarDataUrl(avatarId)) {
     return {
@@ -341,7 +352,7 @@ export default function ProfileMenu({ user, onUpdated }: ProfileMenuProps) {
               {passwordStep === "idle" && (
                 <>
                   <p className="menu__hint">
-                    {interpolate(t.passwordSectionHint, { email: user.email ?? "" })}
+                    {interpolate(t.passwordSectionHint, { email: maskEmail(user.email) })}
                   </p>
                   <div className="profile-menu__actions">
                     <button
@@ -359,7 +370,7 @@ export default function ProfileMenu({ user, onUpdated }: ProfileMenuProps) {
                 <>
                   <p className="menu__hint">
                     {interpolate(t.passwordSectionHint, {
-                      email: passwordCodeEmail ?? user.login ?? "",
+                      email: maskEmail(passwordCodeEmail ?? user.email),
                     })}
                   </p>
                   <label className="auth__field">

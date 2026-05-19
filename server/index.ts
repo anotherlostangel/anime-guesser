@@ -39,6 +39,7 @@ import {
   OWNER_RECONNECT_GRACE_SEC,
   ROOM_MAX_PLAYERS,
   SERVER_PORT,
+  STATIC_ACCEL_CHARACTERS_PREFIX,
   STATIC_ACCEL_FRAMES_PREFIX,
   STATIC_ACCEL_OPENINGS_PREFIX,
   STATIC_ACCEL_REDIRECT_ENABLED,
@@ -49,6 +50,10 @@ import {
   loadOpeningDataset,
   type OpeningDataset,
 } from "./opening-dataset";
+import {
+  loadCharacterDataset,
+  type CharacterDataset,
+} from "./character-dataset";
 import {
   resolveAnimethemesCover,
   resolveAnimethemesSearch,
@@ -131,6 +136,8 @@ type RuntimeRound = {
   mediaStartAt: number | null;
   mediaClipStartSec: number;
   mediaClipDurationSec: number;
+  characterName?: string;
+  characterImage?: string;
   correctAnimeId: string;
   optionAnimeIds: string[];
 };
@@ -215,6 +222,8 @@ type SnapshotRoom = {
     videoSound: boolean;
     clipStartMode: "from_start" | "random";
     clipDurationSec: number;
+    characterShowImageFromStart: boolean;
+    characterPositionLimit: number | null;
     questionLimit: number;
     maxPlayers: number;
     selectedAnimeIds: string[];
@@ -301,16 +310,21 @@ const lobbyResetRequests = new Map<
 let io: SocketIOServer<never, never, never, SocketData>;
 let dataset: Dataset;
 let openingDataset: OpeningDataset;
+let characterDataset: CharacterDataset;
 let datasetAnimeSet = new Set<string>();
 let datasetAnimeIds: string[] = [];
 let openingAnimeSet = new Set<string>();
 let openingAnimeIds: string[] = [];
+let characterAnimeSet = new Set<string>();
+let characterAnimeIds: string[] = [];
 let safeQuestionsByIndex: Array<SafePublicQuestion | null> = [];
 let publicDatasetQuestions: SafePublicQuestion[] = [];
 let frameFilesByQuestionId = new Map<string, FrameFileEntry>();
 let openingMediaByQuestionId = new Map<string, OpeningMediaEntry>();
+let characterFilesByQuestionId = new Map<string, FrameFileEntry>();
 
 let cachedDatasetResponse: { body: Buffer; etag: string } | null = null;
+let cachedCharacterDatasetResponse: { body: Buffer; etag: string } | null = null;
 
 let tickLocked = false;
 let lastInactivitySweepAt = 0;
@@ -326,6 +340,7 @@ const CUSTOM_AVATAR_TOO_LARGE_ERROR = `Размер аватара превыш�
 const CUSTOM_AVATAR_INVALID_ERROR = "Некорректный формат файла аватара.";
 const FRAME_FILES_ROOT = resolve(process.cwd(), "public", "frames");
 const OPENING_FILES_ROOT = resolve(process.cwd(), "public", "openings");
+const CHARACTER_FILES_ROOT = resolve(process.cwd(), "public", "characters");
 const FRAME_SYNC_FALLBACK_TIMEOUT_MS = 2500;
 const FRAME_SYNC_SCHEDULE_LEAD_MS = 350;
 const OPENING_SYNC_FALLBACK_TIMEOUT_MS = 8000;
@@ -589,6 +604,74 @@ function rebuildSafeOpeningMediaAccessState(): void {
   openingMediaByQuestionId = mediaByQuestionId;
 }
 
+function resolveCharacterAbsolutePath(sourceRelative: string): string | null {
+  if (!sourceRelative) return null;
+  const cleaned = sourceRelative.replace(/^\/+/, "").split("?")[0]?.split("#")[0] ?? "";
+  if (!cleaned || cleaned.includes("\0") || cleaned.includes("\\")) return null;
+  const segments = cleaned.split("/").filter(Boolean);
+  if (segments.some((s) => s === "." || s === "..")) return null;
+  const normalized = segments.join("/");
+  const absolute = resolve(CHARACTER_FILES_ROOT, normalized);
+  const rel = relative(CHARACTER_FILES_ROOT, absolute);
+  if (!rel || rel.startsWith("..") || isAbsolute(rel)) return null;
+  return absolute;
+}
+
+type SafePublicCharacterQuestion = {
+  id: string;
+  name: string;
+  image: string;
+  position: number;
+  correctAnimeId: string;
+};
+
+let publicCharacterQuestions: SafePublicCharacterQuestion[] = [];
+
+function rebuildSafeCharacterAccessState(): void {
+  const publicQuestions: SafePublicCharacterQuestion[] = [];
+  const fileEntries = new Map<string, FrameFileEntry>();
+
+  for (const question of characterDataset.questions) {
+    if (!question || typeof question.id !== "string" || !question.id) continue;
+    const absolute = resolveCharacterAbsolutePath(question.image);
+    if (!absolute) continue;
+    publicQuestions.push({
+      id: question.id,
+      name: question.name,
+      image: `/api/character/${encodeURIComponent(question.id)}`,
+      position: question.position,
+      correctAnimeId: question.correctAnimeId,
+    });
+    fileEntries.set(question.id, {
+      absolutePath: absolute,
+      mimeType: detectFrameMimeType(absolute),
+    });
+  }
+
+  publicCharacterQuestions = publicQuestions;
+  characterFilesByQuestionId = fileEntries;
+
+  // Компактный формат: [id, animeIdx, position, name] — image клиент
+  // соберёт сам как `/api/character/{id}`.
+  const animeIndexById = new Map<string, number>();
+  characterDataset.anime.forEach((item, idx) => animeIndexById.set(item.id, idx));
+  const compactQuestions: Array<[string, number, number, string]> = [];
+  for (const q of publicQuestions) {
+    const idx = animeIndexById.get(q.correctAnimeId);
+    if (idx === undefined) continue;
+    compactQuestions.push([q.id, idx, q.position, q.name]);
+  }
+  const body = Buffer.from(
+    JSON.stringify({
+      format: "compact-v1",
+      anime: characterDataset.anime,
+      questions: compactQuestions,
+    })
+  );
+  const etag = `"${createHash("sha1").update(body).digest("hex")}"`;
+  cachedCharacterDatasetResponse = { body, etag };
+}
+
 function markRoomActivity(roomId: string, now = Date.now()): void {
   roomLastActivityAt.set(roomId, now);
 }
@@ -823,15 +906,20 @@ function normalizeOpeningClipStartMode(
 }
 
 function animeIdsByMode(mode: MultiplayerGameMode): string[] {
-  return mode === "opening" ? openingAnimeIds : datasetAnimeIds;
+  if (mode === "opening") return openingAnimeIds;
+  if (mode === "character") return characterAnimeIds;
+  return datasetAnimeIds;
 }
 
 function animeSetByMode(mode: MultiplayerGameMode): Set<string> {
-  return mode === "opening" ? openingAnimeSet : datasetAnimeSet;
+  if (mode === "opening") return openingAnimeSet;
+  if (mode === "character") return characterAnimeSet;
+  return datasetAnimeSet;
 }
 
 function normalizeGameMode(value: unknown, fallback: MultiplayerGameMode = "frame"): MultiplayerGameMode {
   if (value === "opening") return "opening";
+  if (value === "character") return "character";
   if (value === "frame") return "frame";
   return fallback;
 }
@@ -872,7 +960,17 @@ type RoomGameplaySettings = {
   videoSound: boolean;
   clipStartMode: "from_start" | "random";
   clipDurationSec: number;
+  characterShowImageFromStart: boolean;
+  characterPositionLimit: number | null;
 };
+
+function normalizeCharacterPositionLimit(value: unknown, fallback: number | null): number | null {
+  if (value === null) return null;
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  const v = Math.floor(value);
+  if (v <= 0) return null;
+  return Math.min(500, Math.max(1, v));
+}
 
 function parseRoomGameplaySettings(raw: string): RoomGameplaySettings {
   const fallback: RoomGameplaySettings = {
@@ -884,6 +982,8 @@ function parseRoomGameplaySettings(raw: string): RoomGameplaySettings {
     videoSound: true,
     clipStartMode: "from_start",
     clipDurationSec: OPENING_CLIP_DURATION_DEFAULT_SEC,
+    characterShowImageFromStart: false,
+    characterPositionLimit: 30,
   };
 
   try {
@@ -919,6 +1019,14 @@ function parseRoomGameplaySettings(raw: string): RoomGameplaySettings {
         payload.clipDurationSec,
         fallback.clipDurationSec
       ),
+      characterShowImageFromStart:
+        typeof payload.characterShowImageFromStart === "boolean"
+          ? payload.characterShowImageFromStart
+          : fallback.characterShowImageFromStart,
+      characterPositionLimit: normalizeCharacterPositionLimit(
+        payload.characterPositionLimit ?? null,
+        fallback.characterPositionLimit
+      ),
     };
   } catch {
     return fallback;
@@ -935,6 +1043,8 @@ function serializeRoomGameplaySettings(settings: RoomGameplaySettings): string {
     videoSound: settings.videoSound,
     clipStartMode: settings.clipStartMode,
     clipDurationSec: settings.clipDurationSec,
+    characterShowImageFromStart: settings.characterShowImageFromStart,
+    characterPositionLimit: settings.characterPositionLimit,
   });
 }
 
@@ -1132,6 +1242,8 @@ function roomSnapshot(
       videoSound: roomSettings.videoSound,
       clipStartMode: roomSettings.clipStartMode,
       clipDurationSec: roomSettings.clipDurationSec,
+      characterShowImageFromStart: roomSettings.characterShowImageFromStart,
+      characterPositionLimit: roomSettings.characterPositionLimit,
       questionLimit: room.roundCount,
       maxPlayers: ROOM_MAX_PLAYERS,
       selectedAnimeIds: roomSettings.selectedAnimeIds,
@@ -1525,6 +1637,21 @@ function questionIndicesForRoom(
     return indices;
   }
 
+  if (roomSettings.gameMode === "character") {
+    for (let index = 0; index < characterDataset.questions.length; index += 1) {
+      const question = characterDataset.questions[index];
+      if (!question) continue;
+      const passesLimit =
+        roomSettings.characterPositionLimit === null ||
+        question.position < roomSettings.characterPositionLimit;
+      if (!passesLimit) continue;
+      if (selectedSet.has(question.correctAnimeId)) {
+        indices.push(index);
+      }
+    }
+    return indices;
+  }
+
   for (let index = 0; index < dataset.questions.length; index += 1) {
     const question = dataset.questions[index];
     if (!question) continue;
@@ -1550,6 +1677,9 @@ function createRoomRounds(
       const questionIndex = questionIndices[deckIndex];
       if (roomSettings.gameMode === "opening") {
         return openingDataset.questions[questionIndex]?.correctAnimeId ?? "";
+      }
+      if (roomSettings.gameMode === "character") {
+        return characterDataset.questions[questionIndex]?.correctAnimeId ?? "";
       }
       return dataset.questions[questionIndex]?.correctAnimeId ?? "";
     },
@@ -1612,6 +1742,31 @@ function createRoomRounds(
         mediaStartAt: null,
         mediaClipStartSec: clipStartSec,
         mediaClipDurationSec: clipDurationSec,
+        correctAnimeId: question.correctAnimeId,
+        optionAnimeIds: options,
+      });
+      continue;
+    }
+
+    if (roomSettings.gameMode === "character") {
+      const question = characterDataset.questions[questionIndex];
+      if (!question) continue;
+      const options = pickOptions(question.correctAnimeId, selectedAnimeIds, {
+        randomIndex,
+        previousCorrectIndex,
+      });
+      previousCorrectIndex = options.indexOf(question.correctAnimeId);
+      rounds.push({
+        questionIndex,
+        questionId: question.id,
+        questionImage: `/api/character/${encodeURIComponent(question.id)}`,
+        questionAudio: "",
+        questionVideo: "",
+        mediaStartAt: null,
+        mediaClipStartSec: 0,
+        mediaClipDurationSec: 0,
+        characterName: question.name,
+        characterImage: `/api/character/${encodeURIComponent(question.id)}`,
         correctAnimeId: question.correctAnimeId,
         optionAnimeIds: options,
       });
@@ -2574,16 +2729,20 @@ function tokenFromSocket(socket: Socket<never, never, never, SocketData>): strin
 
 async function bootstrap(): Promise<void> {
   await applySqlitePragmas();
-  [dataset, openingDataset] = await Promise.all([
+  [dataset, openingDataset, characterDataset] = await Promise.all([
     loadDataset(),
     loadOpeningDataset(),
+    loadCharacterDataset(),
   ]);
   rebuildSafeQuestionAccessState();
   rebuildSafeOpeningMediaAccessState();
+  rebuildSafeCharacterAccessState();
   datasetAnimeIds = dataset.anime.map((item) => item.id);
   datasetAnimeSet = new Set(datasetAnimeIds);
   openingAnimeIds = openingDataset.anime.map((item) => item.id);
   openingAnimeSet = new Set(openingAnimeIds);
+  characterAnimeIds = characterDataset.anime.map((item) => item.id);
+  characterAnimeSet = new Set(characterAnimeIds);
   await hydrateRoomActivityMap();
   await pruneOldHistory();
   setInterval(() => {
@@ -2725,6 +2884,63 @@ async function bootstrap(): Promise<void> {
     reply.header("etag", cached.etag);
     reply.header("cache-control", "public, max-age=60, must-revalidate");
     return reply.send(cached.body);
+  });
+
+  app.get("/api/characters", async (request, reply) => {
+    const cached = cachedCharacterDatasetResponse;
+    if (!cached) {
+      reply.status(503);
+      return reply.send({ error: "Character dataset not ready" });
+    }
+    const ifNoneMatchHeader = request.headers["if-none-match"];
+    const ifNoneMatch =
+      typeof ifNoneMatchHeader === "string" ? ifNoneMatchHeader.trim() : "";
+    const stripWeak = (value: string): string =>
+      value.startsWith("W/") ? value.slice(2) : value;
+    if (ifNoneMatch && stripWeak(ifNoneMatch) === stripWeak(cached.etag)) {
+      reply.status(304);
+      reply.header("etag", cached.etag);
+      return reply.send();
+    }
+    reply.type("application/json; charset=utf-8");
+    reply.header("etag", cached.etag);
+    reply.header("cache-control", "public, max-age=60, must-revalidate");
+    return reply.send(cached.body);
+  });
+
+  app.get("/api/character/:questionId", async (request: FastifyRequest, reply: FastifyReply) => {
+    const params = request.params as { questionId?: string };
+    const questionId = typeof params.questionId === "string" ? params.questionId.trim() : "";
+    if (!questionId) {
+      reply.status(404);
+      return reply.send();
+    }
+    const entry = characterFilesByQuestionId.get(questionId);
+    if (!entry) {
+      reply.status(404);
+      return reply.send();
+    }
+    if (STATIC_ACCEL_REDIRECT_ENABLED) {
+      const accelPath = buildAccelRedirectPath(
+        STATIC_ACCEL_CHARACTERS_PREFIX,
+        CHARACTER_FILES_ROOT,
+        entry.absolutePath
+      );
+      if (accelPath) {
+        reply.header("cache-control", "public, max-age=31536000, immutable");
+        reply.header("x-accel-redirect", accelPath);
+        return reply.send();
+      }
+    }
+    try {
+      const buf = await readFile(entry.absolutePath);
+      reply.header("cache-control", "public, max-age=31536000, immutable");
+      reply.type(entry.mimeType);
+      return reply.send(buf);
+    } catch {
+      reply.status(404);
+      return reply.send();
+    }
   });
 
   app.get(
@@ -3736,6 +3952,12 @@ async function bootstrap(): Promise<void> {
         gameMode === "opening"
           ? clampOpeningClipDurationSec(body.clipDurationSec)
           : OPENING_CLIP_DURATION_DEFAULT_SEC;
+      const characterShowImageFromStart =
+        gameMode === "character" ? Boolean(body.characterShowImageFromStart) : false;
+      const characterPositionLimit =
+        gameMode === "character"
+          ? normalizeCharacterPositionLimit(body.characterPositionLimit ?? null, 30)
+          : 30;
       const inviteCode = await generateUniqueInviteCode();
 
       const now = new Date();
@@ -3758,6 +3980,8 @@ async function bootstrap(): Promise<void> {
             videoSound,
             clipStartMode,
             clipDurationSec,
+            characterShowImageFromStart,
+            characterPositionLimit,
           }),
           memberships: {
             create: {
@@ -3886,6 +4110,19 @@ async function bootstrap(): Promise<void> {
               roomSettings.clipDurationSec
             )
           : OPENING_CLIP_DURATION_DEFAULT_SEC;
+      const characterShowImageFromStart =
+        gameMode === "character"
+          ? typeof body.characterShowImageFromStart === "boolean"
+            ? body.characterShowImageFromStart
+            : roomSettings.characterShowImageFromStart
+          : false;
+      const characterPositionLimit =
+        gameMode === "character"
+          ? normalizeCharacterPositionLimit(
+              body.characterPositionLimit ?? null,
+              roomSettings.characterPositionLimit
+            )
+          : roomSettings.characterPositionLimit;
 
       const updated = await prisma.room.update({
         where: { id: room.id },
@@ -3902,6 +4139,8 @@ async function bootstrap(): Promise<void> {
             videoSound,
             clipStartMode,
             clipDurationSec,
+            characterShowImageFromStart,
+            characterPositionLimit,
           }),
         },
         ...roomWithRelations,

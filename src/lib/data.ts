@@ -98,6 +98,74 @@ export function loadDataset(): Promise<Dataset> {
   return cached;
 }
 
+export type CharacterQuestion = {
+  id: string;
+  name: string;
+  image: string;
+  position: number;
+  correctAnimeId: string;
+};
+
+export type CharacterDataset = {
+  anime: Anime[];
+  questions: CharacterQuestion[];
+};
+
+let cachedCharacters: Promise<CharacterDataset> | null = null;
+
+type CompactCharacterDatasetV1 = {
+  format: "compact-v1";
+  anime: Anime[];
+  questions: Array<[string, number, number, string]>;
+};
+
+function isCompactCharacterDatasetV1(value: unknown): value is CompactCharacterDatasetV1 {
+  if (!value || typeof value !== "object") return false;
+  const cast = value as { format?: unknown; questions?: unknown };
+  return (
+    cast.format === "compact-v1" && Array.isArray(cast.questions) && Array.isArray((cast as { anime?: unknown }).anime)
+  );
+}
+
+function expandCompactCharacterDataset(
+  compact: CompactCharacterDatasetV1
+): CharacterDataset {
+  const anime = Array.isArray(compact.anime) ? compact.anime : [];
+  const questions: CharacterQuestion[] = [];
+  for (const entry of compact.questions) {
+    if (!Array.isArray(entry) || entry.length < 4) continue;
+    const [id, animeIdx, position, name] = entry;
+    if (
+      typeof id !== "string" ||
+      typeof animeIdx !== "number" ||
+      typeof position !== "number" ||
+      typeof name !== "string"
+    ) {
+      continue;
+    }
+    const animeEntry = anime[animeIdx];
+    if (!animeEntry) continue;
+    questions.push({
+      id,
+      name,
+      image: `/api/character/${id}`,
+      position,
+      correctAnimeId: animeEntry.id,
+    });
+  }
+  return { anime, questions };
+}
+
+export function loadCharacterDataset(): Promise<CharacterDataset> {
+  if (!cachedCharacters) {
+    cachedCharacters = fetchJson<unknown>("/api/characters").then((raw) => {
+      if (isCompactCharacterDatasetV1(raw)) return expandCompactCharacterDataset(raw);
+      return { anime: [], questions: [] };
+    });
+  }
+  return cachedCharacters;
+}
+
 export async function loadOpeningDataset(): Promise<OpeningDataset> {
   if (!cachedOpenings) {
     cachedOpenings = (async () => {

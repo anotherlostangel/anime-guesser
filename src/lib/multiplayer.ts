@@ -35,6 +35,8 @@ export type MultiplayerRoundPlan = {
   mediaStartAt: number | null;
   mediaClipStartSec: number;
   mediaClipDurationSec: number;
+  characterName?: string;
+  characterImage?: string;
   correctAnimeId?: string;
   optionAnimeIds: string[];
 };
@@ -73,6 +75,8 @@ export type MultiplayerRoomSettings = {
   videoSound: boolean;
   clipStartMode: "from_start" | "random";
   clipDurationSec: number;
+  characterShowImageFromStart: boolean;
+  characterPositionLimit: number | null;
   questionLimit: number;
   maxPlayers: number;
   selectedAnimeIds: string[];
@@ -487,6 +491,8 @@ export async function createRoom(input: {
   videoSound?: boolean;
   clipStartMode?: "from_start" | "random";
   clipDurationSec?: number;
+  characterShowImageFromStart?: boolean;
+  characterPositionLimit?: number | null;
   questionLimit?: number;
   selectedAnimeIds?: string[];
 }): Promise<ActionResult<MultiplayerRoom>> {
@@ -500,6 +506,8 @@ export async function createRoom(input: {
     videoSound: input.videoSound,
     clipStartMode: input.clipStartMode,
     clipDurationSec: input.clipDurationSec,
+    characterShowImageFromStart: input.characterShowImageFromStart,
+    characterPositionLimit: input.characterPositionLimit,
     questionLimit: input.questionLimit,
     selectedAnimeIds: input.selectedAnimeIds,
   });
@@ -526,6 +534,8 @@ export async function updateRoomTimers(input: {
   videoSound?: boolean;
   clipStartMode?: "from_start" | "random";
   clipDurationSec?: number;
+  characterShowImageFromStart?: boolean;
+  characterPositionLimit?: number | null;
   questionLimit?: number;
   selectedAnimeIds?: string[];
 }): Promise<ActionResult<MultiplayerRoom>> {
@@ -540,6 +550,8 @@ export async function updateRoomTimers(input: {
     videoSound: input.videoSound,
     clipStartMode: input.clipStartMode,
     clipDurationSec: input.clipDurationSec,
+    characterShowImageFromStart: input.characterShowImageFromStart,
+    characterPositionLimit: input.characterPositionLimit,
     questionLimit: input.questionLimit,
     selectedAnimeIds: input.selectedAnimeIds,
   });

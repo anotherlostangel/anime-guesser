@@ -78,6 +78,10 @@ export const STATIC_ACCEL_OPENINGS_PREFIX = normalizeAccelPrefix(
   process.env.STATIC_ACCEL_OPENINGS_PREFIX ?? "",
   "/_internal/openings/"
 );
+export const STATIC_ACCEL_CHARACTERS_PREFIX = normalizeAccelPrefix(
+  process.env.STATIC_ACCEL_CHARACTERS_PREFIX ?? "",
+  "/_internal/characters/"
+);
 
 export const CORS_ORIGIN: string[] | true = (() => {
   const raw = (process.env.CORS_ORIGIN ?? "").trim();

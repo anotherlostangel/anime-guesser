@@ -11,6 +11,7 @@ const Game = lazy(() => import("./components/Game"));
 const Multiplayer = lazy(() => import("./components/Multiplayer"));
 const TierList = lazy(() => import("./components/TierList"));
 const OpeningMode = lazy(() => import("./components/OpeningMode"));
+const CharacterMode = lazy(() => import("./components/CharacterMode"));
 import { logoutSession, restoreAuthSession, type AuthSession, type AuthUser } from "./lib/auth";
 import { loadDataset, loadOpeningDataset, type Anime, type Dataset } from "./lib/data";
 import {
@@ -392,6 +393,7 @@ export default function App() {
             navigate("/game/frame");
           }}
           onOpenOpeningMode={() => navigate("/game/opening")}
+          onOpenCharacterMode={() => navigate("/game/character")}
           onOpenTierList={() => navigate("/tier-list")}
           onOpenMultiplayer={() => navigate("/multiplayer")}
         />
@@ -500,6 +502,12 @@ export default function App() {
       {routePath === "/game/opening" && (
         <Suspense fallback={lazyFallback}>
           <OpeningMode onBack={() => navigate("/")} />
+        </Suspense>
+      )}
+
+      {routePath === "/game/character" && (
+        <Suspense fallback={lazyFallback}>
+          <CharacterMode onBack={() => navigate("/")} />
         </Suspense>
       )}
 
