@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Header from "./Header";
 import OptionButtons from "./OptionButtons";
+import Results from "./Results";
 import {
   applySessionAnswer,
   computeAccuracyPercent,
@@ -302,22 +303,20 @@ export default function CharacterMode({ onBack }: CharacterModeProps) {
 
   if (view === "results" && results) {
     return (
-      <section className="panel">
-        <h1 className="title">Игра окончена</h1>
-        <p>
-          Счёт: <strong>{results.score}</strong> / {results.answered}
-          {" · "}Точность: <strong>{results.accuracy}%</strong>
-          {" · "}Максимальный стрик: <strong>{results.maxStreak}</strong>
-        </p>
-        <div className="menu__actions">
-          <button type="button" className="btn" onClick={() => setView("menu")}>
-            Назад
-          </button>
-          <button type="button" className="btn btn--primary" onClick={startGame}>
-            Сыграть ещё
-          </button>
-        </div>
-      </section>
+      <Results
+        score={results.score}
+        streak={results.streak}
+        maxStreak={results.maxStreak}
+        answered={results.answered}
+        correct={results.correct}
+        wrong={results.wrong}
+        accuracy={results.accuracy}
+        averageAnswerMs={results.averageAnswerMs}
+        recentAnswers={results.recentAnswers}
+        endedBy={results.endedBy}
+        onMenu={() => setView("menu")}
+        onReplay={startGame}
+      />
     );
   }
 
