@@ -28,11 +28,13 @@ def _anime_record(mal_id: int, title_ru: str) -> Dict[str, Any]:
 
 
 def _build_question(entry: Dict[str, Any], anime_id: str) -> Dict[str, Any]:
+    audio_url = str(entry.get("audio_url") or entry.get("video_url") or "")
+    video_url = str(entry.get("video_url") or "")
     payload: Dict[str, Any] = {
         "id": str(entry.get("id") or ""),
         "correctAnimeId": anime_id,
-        "audio": str(entry.get("audio_url") or ""),
-        "video": str(entry.get("video_url") or ""),
+        "audio": audio_url,
+        "video": video_url,
         "durationSec": entry.get("duration_sec") or entry.get("audio_duration_sec"),
         "themeType": str(entry.get("theme_type") or ""),
         "themeName": str(entry.get("theme_name") or ""),
@@ -87,12 +89,12 @@ def main() -> None:
                 f"MAL-{mal_id} {theme_type or 'UNKNOWN'} \"{title}\" status={status or 'empty'}"
             )
             continue
-        audio_url = str(entry.get("audio_url") or "").strip()
-        if not audio_url:
+        media_url = str(entry.get("audio_url") or entry.get("video_url") or "").strip()
+        if not media_url:
             skipped += 1
             print(
                 f"[openings:dataset][{index}/{len(entries)}] skip id={entry_id or '-'} "
-                f"MAL-{mal_id} {theme_type or 'UNKNOWN'} \"{title}\" no audio"
+                f"MAL-{mal_id} {theme_type or 'UNKNOWN'} \"{title}\" no audio/video"
             )
             continue
         if not args.include_ru_pending and bool(entry.get("ru_pending")):

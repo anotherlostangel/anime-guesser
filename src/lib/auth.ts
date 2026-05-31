@@ -14,6 +14,7 @@ export type AuthUser = {
   emailVerified: boolean;
   avatarId: string;
   isGuest: boolean;
+  isAdmin: boolean;
 };
 
 export type AuthSession = {
@@ -49,6 +50,7 @@ type AuthSessionEnvelope = {
       emailVerified?: boolean;
       avatarId: string;
       isGuest: boolean;
+      isAdmin?: boolean;
     };
   };
 };
@@ -110,6 +112,7 @@ function parseUser(rawUser: {
   emailVerified?: boolean;
   avatarId: string;
   isGuest: boolean;
+  isAdmin?: boolean;
 }): AuthUser {
   const safeLogin =
     typeof rawUser.login === "string" && rawUser.login.trim().length > 0
@@ -136,6 +139,7 @@ function parseUser(rawUser: {
     emailVerified: Boolean(rawUser.emailVerified),
     avatarId,
     isGuest: rawUser.isGuest,
+    isAdmin: Boolean(rawUser.isAdmin),
   };
 }
 
@@ -301,6 +305,109 @@ export async function verifyPasswordChange(input: {
       newPassword: input.newPassword,
     }),
   });
+}
+
+export type AdminTopPlayer = {
+  userId: string;
+  nickname: string;
+  avatarId: string;
+  isGuest: boolean;
+  score: number;
+  answered: number;
+  correct: number;
+  accuracyPercent: number;
+};
+
+export type AdminRecentGame = {
+  id: string;
+  roomId: string;
+  finishedAt: number;
+  roundsPlayed: number;
+  gameMode: "frame" | "opening" | "character" | null;
+  ownerNickname: string | null;
+  ownerAvatarId: string | null;
+  playerCount: number;
+};
+
+export type AdminActiveRoom = {
+  id: string;
+  ownerNickname: string;
+  ownerAvatarId: string;
+  status: "lobby" | "playing";
+  gameMode: "frame" | "opening" | "character";
+  playerCount: number;
+  createdAt: number;
+  updatedAt: number;
+};
+
+export type AdminDailyPoint = {
+  date: string;
+  answers: number;
+  newUsers: number;
+};
+
+export type AdminStats = {
+  serverNow: number;
+  users: {
+    total: number;
+    verified: number;
+    guests: number;
+    online: number;
+    newLast7d: number;
+    newPrev7d: number;
+  };
+  games: {
+    totalGames: number;
+    totalGamesLast7d: number;
+    totalAnswers: number;
+    totalCorrect: number;
+    accuracyPercent: number;
+    byMode: {
+      frame: number;
+      opening: number;
+      character: number;
+      unknown: number;
+    };
+  };
+  rooms: {
+    lobby: number;
+    playing: number;
+    finished: number;
+    activeRuntime: number;
+    createdLast7d: number;
+    createdPrev7d: number;
+    active: AdminActiveRoom[];
+  };
+  topPlayers: AdminTopPlayer[];
+  recentGames: AdminRecentGame[];
+  dailyActivity: AdminDailyPoint[];
+  sockets: { uniqueUsers: number; connections: number };
+  system: {
+    uptimeSec: number;
+    nodeVersion: string;
+    memoryRssBytes: number;
+    loadAvg: number[];
+    cpus: number;
+  };
+  storage: {
+    dbBytes: number;
+    dbWalBytes: number;
+    dbShmBytes: number;
+    framesBytes: number;
+    openingsBytes: number;
+    charactersBytes: number;
+    diskFreeBytes: number;
+    diskTotalBytes: number;
+  };
+  datasets: {
+    frame: { anime: number; questions: number; etag: string | null };
+    opening: { anime: number; questions: number };
+    character: { anime: number; questions: number; etag: string | null };
+  };
+};
+
+export async function loadAdminStats(): Promise<AdminStats> {
+  return requestJson<AdminStats>("/api/admin/stats");
 }
 
 export function logoutSession(): void {

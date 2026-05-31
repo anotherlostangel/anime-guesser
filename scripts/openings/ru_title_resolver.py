@@ -1,14 +1,12 @@
 import json
 import re
-import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
 from cache_store import JsonCache
+from http_client import fetch_json
 
 
 def _normalize_text(value: str) -> str:
@@ -97,24 +95,7 @@ class RuTitleResolver:
             "Accept": "application/json",
             "User-Agent": "anime-frame-guesser/openings-script",
         }
-
-        payload = None
-        for attempt in range(self.retry_attempts):
-            try:
-                req = urllib.request.Request(url, headers=headers)
-                with urllib.request.urlopen(req, timeout=self.timeout_seconds) as response:
-                    payload = json.loads(response.read().decode("utf-8", "ignore"))
-                    break
-            except urllib.error.HTTPError as error:
-                if error.code in {429, 502, 503, 504} and attempt < self.retry_attempts - 1:
-                    time.sleep(0.5 * (attempt + 1))
-                    continue
-                return None
-            except Exception:
-                if attempt < self.retry_attempts - 1:
-                    time.sleep(0.4 * (attempt + 1))
-                    continue
-                return None
+        payload = fetch_json(url, headers, self.timeout_seconds, self.retry_attempts)
 
         if not isinstance(payload, list) or not payload:
             return None

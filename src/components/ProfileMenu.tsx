@@ -19,6 +19,7 @@ import AvatarImage from "./AvatarImage";
 type ProfileMenuProps = {
   user: AuthUser;
   onUpdated: (user: AuthUser) => void;
+  onOpenAdmin?: () => void;
 };
 
 type AvatarDraft = {
@@ -51,7 +52,7 @@ function createDraftFromAvatarId(avatarId: string): AvatarDraft {
   };
 }
 
-export default function ProfileMenu({ user, onUpdated }: ProfileMenuProps) {
+export default function ProfileMenu({ user, onUpdated, onOpenAdmin }: ProfileMenuProps) {
   const t = i18n.profile;
   const common = i18n.common;
   const avatarText = i18n.avatar;
@@ -287,6 +288,19 @@ export default function ProfileMenu({ user, onUpdated }: ProfileMenuProps) {
                     <div className="profile-modal__guest-badge">Гостевой аккаунт</div>
                   )}
                 </div>
+
+                {user.isAdmin && onOpenAdmin && (
+                  <button
+                    type="button"
+                    className="btn profile-modal__admin-btn"
+                    onClick={() => {
+                      setIsOpen(false);
+                      onOpenAdmin();
+                    }}
+                  >
+                    Админ-панель
+                  </button>
+                )}
               </aside>
 
               <div className="profile-modal__content">

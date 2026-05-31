@@ -172,6 +172,63 @@ def resolve_anime_ids(
     return resolved
 
 
+def resolve_from_mal_ids(
+    items: List[Dict[str, Any]],
+    cache_path: Path,
+) -> Dict[str, ResolvedAnime]:
+    """Прямой режим: Shikimori ID == MAL ID, без shikimori_search.
+
+    items: [{"mal_id": int, "title": str}, ...]. Ключ resolved — str(mal_id).
+    `russian` и `aired_on` берём из /api/animes/{id} (кэшируется в
+    resolved_anime.json), поэтому повторные запуски не дёргают сеть.
+    """
+    cache: Dict[str, Dict[str, Any]] = load_json(cache_path, {})
+    resolved: Dict[str, ResolvedAnime] = {}
+    total = len(items)
+    for idx, item in enumerate(items, 1):
+        if not isinstance(item, dict):
+            continue
+        try:
+            mal_id = int(item.get("mal_id") or 0)
+        except Exception:
+            mal_id = 0
+        if mal_id <= 0:
+            continue
+        fallback_title = str(item.get("title") or "").strip() or str(mal_id)
+        slug = str(mal_id)
+
+        cached = cache.get(slug)
+        if cached and isinstance(cached, dict) and cached.get("shikimori_id"):
+            title_ru = str(cached.get("russian") or "").strip() or fallback_title
+            resolved[slug] = ResolvedAnime(
+                slug=slug,
+                title_ru=title_ru,
+                shikimori_id=int(cached["shikimori_id"]),
+                aired_on=cached.get("aired_on"),
+            )
+            continue
+
+        _print(f"[full]   {idx}/{total} mal_id={mal_id} {fallback_title!r}")
+        full = shikimori_anime_full(mal_id) or {}
+        russian = str(full.get("russian") or "").strip() if isinstance(full, dict) else ""
+        aired_on = full.get("aired_on") if isinstance(full, dict) else None
+        title_ru = russian or fallback_title
+        cache[slug] = {
+            "shikimori_id": mal_id,
+            "name": full.get("name") if isinstance(full, dict) else None,
+            "russian": russian or None,
+            "aired_on": aired_on,
+        }
+        save_json(cache_path, cache)
+        resolved[slug] = ResolvedAnime(
+            slug=slug,
+            title_ru=title_ru,
+            shikimori_id=mal_id,
+            aired_on=aired_on,
+        )
+    return resolved
+
+
 def fetch_all_roles(
     resolved: Dict[str, ResolvedAnime],
     cache_dir: Path,
@@ -297,9 +354,51 @@ def assemble_meta(
     return meta
 
 
+def merge_meta_by_shikimori_id(
+    existing: Any,
+    new_entries: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Объединяет существующую мету с новой по shikimoriId (новые перекрывают).
+
+    Нужно для «докачки»: режим --from-list обрабатывает только часть аниме, и без
+    мёржа сохранение затёрло бы уже накопленные тайтлы. Записи без валидного
+    shikimoriId сохраняются как есть (порядок: сначала старые, потом новые).
+    """
+    merged: List[Dict[str, Any]] = []
+    index_by_id: Dict[int, int] = {}  # shikimoriId -> позиция в merged
+
+    def shiki_id(entry: Dict[str, Any]) -> int:
+        try:
+            return int(entry.get("shikimoriId") or 0)
+        except Exception:
+            return 0
+
+    for entry in existing if isinstance(existing, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        sid = shiki_id(entry)
+        if sid > 0:
+            index_by_id[sid] = len(merged)
+        merged.append(entry)
+
+    for entry in new_entries:
+        sid = shiki_id(entry)
+        if sid > 0 and sid in index_by_id:
+            merged[index_by_id[sid]] = entry
+        else:
+            if sid > 0:
+                index_by_id[sid] = len(merged)
+            merged.append(entry)
+
+    return merged
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Fetch characters from Shikimori.")
     parser.add_argument("--titles", default="public/data/anime.json")
+    parser.add_argument("--from-list", default="",
+                        help="JSON-файл [{mal_id,title},...]: брать аниме напрямую "
+                             "по MAL id (Shikimori id == MAL id, без поиска по названию).")
     parser.add_argument("--output", default="public/characters")
     parser.add_argument("--limit-anime", type=int, default=0,
                         help="Debug: process only first N titles (0 = all)")
@@ -312,13 +411,26 @@ def main() -> None:
     roles_cache_dir = cache_dir / "roles"
     data_dir = output_dir / "data"
 
-    titles = load_titles(titles_path)
-    if args.limit_anime > 0:
-        titles = titles[: args.limit_anime]
-    _print(f"Loaded {len(titles)} titles from {titles_path}")
+    if args.from_list:
+        list_path = Path(args.from_list)
+        if not list_path.is_absolute():
+            list_path = (ROOT_DIR / list_path).resolve()
+        items = load_json(list_path, [])
+        if not isinstance(items, list):
+            raise SystemExit(f"{list_path}: expected JSON array [{{mal_id,title}}, ...]")
+        if args.limit_anime > 0:
+            items = items[: args.limit_anime]
+        _print(f"Loaded {len(items)} MAL ids from {list_path}")
+        resolved = resolve_from_mal_ids(items, cache_dir / "resolved_anime.json")
+        _print(f"Resolved {len(resolved)}/{len(items)} animes (direct MAL id)")
+    else:
+        titles = load_titles(titles_path)
+        if args.limit_anime > 0:
+            titles = titles[: args.limit_anime]
+        _print(f"Loaded {len(titles)} titles from {titles_path}")
 
-    resolved = resolve_anime_ids(titles, cache_dir / "resolved_anime.json")
-    _print(f"Resolved {len(resolved)}/{len(titles)} Shikimori IDs")
+        resolved = resolve_anime_ids(titles, cache_dir / "resolved_anime.json")
+        _print(f"Resolved {len(resolved)}/{len(titles)} Shikimori IDs")
 
     roles_by_slug = fetch_all_roles(resolved, roles_cache_dir)
     _print(f"Fetched roles for {len(roles_by_slug)} animes")
@@ -327,8 +439,15 @@ def main() -> None:
     _print(f"Total characters with images: {len(image_paths)}")
 
     meta = assemble_meta(resolved, roles_by_slug, image_paths)
-    save_json(data_dir / "characters.meta.json", meta)
-    _print(f"Wrote {data_dir / 'characters.meta.json'}")
+    meta_path = data_dir / "characters.meta.json"
+    if args.from_list:
+        # Докачка: не затираем накопленную мету, а мёржим по shikimoriId.
+        existing = load_json(meta_path, [])
+        before = len(existing) if isinstance(existing, list) else 0
+        meta = merge_meta_by_shikimori_id(existing, meta)
+        _print(f"Merged meta: {before} existing + {len(resolved)} processed → {len(meta)} total")
+    save_json(meta_path, meta)
+    _print(f"Wrote {meta_path}")
 
 
 if __name__ == "__main__":

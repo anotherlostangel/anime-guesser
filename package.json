@@ -25,6 +25,7 @@
     "ch:fetch": "python3 scripts/characters/fetch_characters.py",
     "ch:dataset": "python3 scripts/characters/build_character_dataset.py",
     "ch:build": "npm run ch:fetch && npm run ch:dataset",
+    "pull": "python3 scripts/pull_user.py",
     "avatars:generate": "python scripts/generate_avatars.py",
     "build:dataset": "tsx scripts/build_dataset_from_frames.ts",
     "extract": "npm run titles && npm run extract:frames && npm run build:dataset",

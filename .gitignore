@@ -32,3 +32,7 @@ public/openings/data/audio.progress.json
 
 # Characters runtime artifacts.
 scripts/characters/__pycache__/
+
+# Universal pull orchestrator artifacts.
+scripts/__pycache__/
+scripts/pull/__pycache__/

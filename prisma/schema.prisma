@@ -122,12 +122,15 @@ model GameAnswer {
   correctAnimeId String
   isCorrect      Boolean
   elapsedMs      Int
+  gameMode       String?
   createdAt      DateTime  @default(now())
   room           Room      @relation(fields: [roomId], references: [id], onDelete: Cascade)
   user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([roomId])
   @@index([userId])
+  @@index([createdAt])
+  @@index([gameMode, createdAt])
 }
 
 model GameHistory {

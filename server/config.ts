@@ -96,3 +96,8 @@ export const APP_PUBLIC_NAME = process.env.APP_PUBLIC_NAME ?? "Anime Quiz Arena"
 export const EMAIL_CODE_TTL_MS = intEnv("EMAIL_CODE_TTL_MS", 10 * 60 * 1000);
 export const EMAIL_CODE_RESEND_COOLDOWN_MS = intEnv("EMAIL_CODE_RESEND_COOLDOWN_MS", 60 * 1000);
 export const EMAIL_CODE_MAX_ATTEMPTS = intEnv("EMAIL_CODE_MAX_ATTEMPTS", 5);
+
+export const ADMIN_EMAILS: string[] = (process.env.ADMIN_EMAILS ?? "")
+  .split(",")
+  .map((email) => email.trim().toLowerCase())
+  .filter(Boolean);

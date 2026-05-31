@@ -1191,6 +1191,244 @@ body {
   margin: 16px 0 6px;
 }
 
+/* ---- Админ-панель --------------------------------------------------- */
+
+.admin-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  max-width: 1100px;
+}
+
+.admin-panel__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.admin-panel__header-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.admin-panel__section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.admin-panel__section-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  color: var(--muted);
+}
+
+.admin-panel__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+}
+
+.admin-kpi {
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 14px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.admin-kpi--accent {
+  background: linear-gradient(135deg, #2a1605 0%, #3a1a05 100%);
+  border-color: rgba(255, 138, 61, 0.35);
+}
+
+.admin-kpi__label {
+  font-size: 12px;
+  color: var(--muted);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.admin-kpi__value {
+  font-size: 26px;
+  font-weight: 700;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.admin-dataset-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 16px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 12px;
+  grid-column: 1 / -1;
+}
+
+.admin-dataset-row__title {
+  font-weight: 600;
+  font-size: 15px;
+}
+
+.admin-dataset-row__meta {
+  display: flex;
+  gap: 18px;
+  flex-wrap: wrap;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.admin-dataset-row__etag {
+  font-family: var(--mono-font, ui-monospace, monospace);
+  font-size: 12px;
+}
+
+.profile-modal__admin-btn {
+  margin-top: 6px;
+  width: 100%;
+}
+
+.admin-panel__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.admin-kpi__delta {
+  font-size: 11px;
+  letter-spacing: 0.04em;
+}
+
+.admin-kpi__delta--up {
+  color: #6bd47a;
+}
+
+.admin-kpi__delta--down {
+  color: #f08585;
+}
+
+.admin-spark {
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 12px;
+  padding: 12px 14px;
+  grid-column: 1 / -1;
+}
+
+.admin-spark__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 6px;
+  font-size: 12px;
+}
+
+.admin-spark__caption {
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--muted);
+}
+
+.admin-spark__total {
+  color: #aaaaaa;
+}
+
+.admin-spark__svg {
+  width: 100%;
+  height: 80px;
+  display: block;
+}
+
+.admin-table {
+  display: flex;
+  flex-direction: column;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.admin-table__row {
+  display: grid;
+  grid-template-columns: 2fr 1fr 1fr 1fr 1fr;
+  gap: 12px;
+  padding: 10px 14px;
+  align-items: center;
+  font-size: 14px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.admin-table__row:last-child {
+  border-bottom: none;
+}
+
+.admin-table__row--head {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.admin-table__user {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.admin-table__avatar {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+}
+
+.admin-tag {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.admin-tag--accent {
+  background: rgba(63, 185, 80, 0.18);
+  color: #b6f0c0;
+}
+
+.admin-tag--muted {
+  margin-left: 6px;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--muted);
+}
+
+@media (max-width: 760px) {
+  .admin-table__row {
+    grid-template-columns: 1.4fr 1fr 1fr;
+  }
+  .admin-table__row > *:nth-child(n + 4) {
+    display: none;
+  }
+}
+
 /* ---- Профиль в виде модалки ----------------------------------------- */
 
 .profile-modal__overlay {

@@ -1,14 +1,11 @@
-import json
 import math
 import re
-import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from cache_store import JsonCache
+from http_client import fetch_json
 
 DEFAULT_API_BASE = "https://themes.moe/api"
 
@@ -265,26 +262,10 @@ class ThemesMoeClient:
             "Accept": "application/json",
             "User-Agent": "anime-frame-guesser/openings-script",
         }
-        for attempt in range(self.retry_attempts):
-            try:
-                request = urllib.request.Request(url, headers=headers)
-                with urllib.request.urlopen(request, timeout=self.timeout_seconds) as response:
-                    body = response.read().decode("utf-8", "ignore")
-                    parsed = json.loads(body)
-                    if cache_key and self.cache:
-                        self.cache.set(cache_key, parsed)
-                    return parsed
-            except urllib.error.HTTPError as error:
-                if error.code in {429, 502, 503, 504} and attempt < self.retry_attempts - 1:
-                    time.sleep(0.5 * (attempt + 1))
-                    continue
-                return None
-            except Exception:
-                if attempt < self.retry_attempts - 1:
-                    time.sleep(0.4 * (attempt + 1))
-                    continue
-                return None
-        return None
+        parsed = fetch_json(url, headers, self.timeout_seconds, self.retry_attempts)
+        if parsed is not None and cache_key and self.cache:
+            self.cache.set(cache_key, parsed)
+        return parsed
 
     def fetch_themes_by_mal_id(self, mal_id: int) -> List[Dict[str, Any]]:
         if mal_id <= 0:

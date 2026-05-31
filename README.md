@@ -32,6 +32,7 @@
 | `npm run op:audio` | Извлечение аудио из скачанных опенингов |
 | `npm run op:dataset` | Сборка датасета режима опенингов |
 | `npm run op:build` | Полный цикл опенингов (`download -> audio -> dataset`) |
+| `npm run pull -- <mal_user>` | Универсальная докачка по MAL username: опенинги + персонажи (+ кадры с `--frames`), пропуская уже скачанное |
 | `npm run db:push` | Применение Prisma-схемы в БД |
 | `npm run prisma:generate` | Генерация Prisma Client |
 
@@ -179,6 +180,51 @@ Remove-Item public\openings\data\audio.progress.json -Force
 Remove-Item -Recurse -Force public\openings
 ```
 
+## Универсальная докачка по MAL username
+
+Один скрипт берёт MAL username и докачивает сразу всё — **опенинги**, **персонажей** и
+(опционально) **кадры**, пропуская аниме, которые уже есть локально в `public/`.
+
+```bash
+npm run pull -- <mal_user>
+# несколько пользователей:
+npm run pull -- user1 user2 --theme-types op,ed
+# только определённые статусы + ограничение:
+npm run pull -- <mal_user> --watch-statuses completed,watching --limit 50
+# вместе с кадрами (нужны Chrome/chromedriver + ffmpeg, медленно):
+npm run pull -- <mal_user> --frames
+# посмотреть план без скачивания:
+npm run pull -- <mal_user> --dry-run
+```
+
+### Что делает
+
+1. Берёт полный список аниме пользователя из нативного MAL-эндпоинта
+   `myanimelist.net/animelist/<user>/load.json` (без авторизации).
+   *(Jikan `/v4/users/{user}/animelist` сейчас отдаёт 404, поэтому используется MAL напрямую.)*
+2. **Опенинги** — делегирует `op:download` (themes.moe по username) + `op:audio` + `op:dataset`.
+3. **Персонажи** — `fetch_characters.py --from-list` напрямую по MAL id (Shikimori id == MAL id,
+   без поиска по названию) + `ch:dataset`. Мета персонажей **мёржится** по `shikimoriId` —
+   докачка не затирает уже накопленное.
+4. **Кадры** (только с `--frames`) — генерирует ссылки `shiki.one/animes/<id>` для недостающих
+   тайтлов и запускает `collector.py` + `build:dataset`.
+
+«Уже есть» определяется по локальным файлам: папка `public/frames/<название>`, запись со
+`status=downloaded` + видео в `openings.meta.json`, кэш ролей
+`public/characters/.cache/roles/<id>.json`. Каждая стадия дополнительно полагается на собственный
+resume/skip, поэтому повторные запуски дёшевы.
+
+### Флаги
+
+- `--frames` — включить стадию кадров (по умолчанию выкл).
+- `--theme-types op|ed|op,ed` — типы тем для опенингов (default `op`).
+- `--watch-statuses ...` — фильтр статусов (`watching,completed,on_hold,dropped,plan_to_watch`; пусто = все).
+- `--limit N` — ограничить число аниме.
+- `--no-openings` / `--no-characters` — пропустить стадию.
+- `--no-rebuild` — не пересобирать датасеты в конце.
+- `--force` — перекачивать существующее (опенинги/кадры).
+- `--dry-run` — только показать план, ничего не качать.
+
 ## Описание скриптов (`scripts/`)
 
 ### Корневые скрипты
@@ -187,6 +233,7 @@ Remove-Item -Recurse -Force public\openings
 | --- | --- |
 | `scripts/init_titles.ts` | Интерактивное заполнение `titles.config.json` по папкам видео (`--edit`, `--force`) |
 | `scripts/build_dataset_from_frames.ts` | Сборка `anime.json/questions.json` из `public/frames` |
+| `scripts/pull_user.py` | Универсальная докачка по MAL username (опенинги+персонажи[+кадры]); вспомогательные модули в `scripts/pull/` |
 | `scripts/generate_avatars.py` | Генерация SVG-аватаров в `public/avatars` |
 
 ### Скрипты кадров (`scripts/link_collector/`)
@@ -253,6 +300,7 @@ Remove-Item -Recurse -Force public\openings
 
 | Команда | Описание |
 | --- | --- |
+| `npm run pull -- <mal_user>` | Универсальная докачка по MAL username (опенинги+персонажи[+кадры]) |
 | `npm run avatars:generate` | Генерация локальных SVG-аватаров |
 | `npm run prisma:generate` | Генерация Prisma Client |
 | `npm run db:push` | Применение схемы Prisma в БД |

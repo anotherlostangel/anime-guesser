@@ -3,14 +3,13 @@ import argparse
 import hashlib
 import os
 import re
-import shutil
 import subprocess
 import urllib.parse
-import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from cache_store import JsonCache
+from http_client import download_binary
 from metadata_io import load_json, load_openings_meta, save_json, utc_now_iso
 from ru_title_resolver import RuTitleResolver, load_title_overrides
 from themes_moe_client import (
@@ -83,27 +82,13 @@ def _to_repo_relative(path: Path, repo_root: Path) -> str:
 
 
 def _download_file(url: str, destination: Path, timeout_seconds: int, retry_attempts: int) -> None:
-    destination.parent.mkdir(parents=True, exist_ok=True)
     headers = {
         "User-Agent": "anime-frame-guesser/openings-script",
+        "Accept": "video/webm,video/*;q=0.9,*/*;q=0.8",
+        "Referer": "https://animethemes.moe/",
+        "Origin": "https://animethemes.moe",
     }
-    last_error: Optional[Exception] = None
-    for attempt in range(retry_attempts):
-        temp_file = destination.with_suffix(destination.suffix + ".part")
-        try:
-            req = urllib.request.Request(url, headers=headers)
-            with urllib.request.urlopen(req, timeout=timeout_seconds) as response:
-                with temp_file.open("wb") as file:
-                    shutil.copyfileobj(response, file)
-            if temp_file.stat().st_size <= 0:
-                raise RuntimeError("Downloaded file is empty.")
-            os.replace(temp_file, destination)
-            return
-        except Exception as error:
-            last_error = error
-            if temp_file.exists():
-                temp_file.unlink(missing_ok=True)
-    raise RuntimeError(f"Download failed: {last_error}")
+    download_binary(url, destination, headers, timeout_seconds, retry_attempts)
 
 
 def _probe_duration_seconds(file_path: Path) -> Optional[float]:

@@ -5,9 +5,10 @@ import rateLimit from "@fastify/rate-limit";
 import { Prisma, RoomStatus, type User } from "@prisma/client";
 import { Server as SocketIOServer, type Socket } from "socket.io";
 import { createReadStream } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
+import { readFile, stat, statfs } from "node:fs/promises";
 import { extname, isAbsolute, relative, resolve } from "node:path";
 import { createHash } from "node:crypto";
+import * as os from "node:os";
 import {
   authRules,
   generateOtpCode,
@@ -39,6 +40,7 @@ import {
   OWNER_RECONNECT_GRACE_SEC,
   ROOM_MAX_PLAYERS,
   SERVER_PORT,
+  ADMIN_EMAILS,
   STATIC_ACCEL_CHARACTERS_PREFIX,
   STATIC_ACCEL_FRAMES_PREFIX,
   STATIC_ACCEL_OPENINGS_PREFIX,
@@ -108,7 +110,14 @@ type PublicUser = {
   emailVerified: boolean;
   avatarId: string;
   isGuest: boolean;
+  isAdmin: boolean;
 };
+
+function isAdminEmail(email: string | null | undefined): boolean {
+  if (!email) return false;
+  const normalized = email.trim().toLowerCase();
+  return ADMIN_EMAILS.includes(normalized);
+}
 
 type AuthSessionResponse = {
   token: string;
@@ -853,6 +862,7 @@ function serializeUser(user: User): PublicUser {
     emailVerified: user.emailVerified,
     avatarId: sanitizeAvatarValue(user.avatarId),
     isGuest: user.isGuest,
+    isAdmin: isAdminEmail(user.email),
   };
 }
 
@@ -1580,6 +1590,15 @@ async function requireAuth(request: AuthRequest, reply: FastifyReply): Promise<v
   request.authUser = user;
 }
 
+async function requireAdmin(request: AuthRequest, reply: FastifyReply): Promise<void> {
+  await requireAuth(request, reply);
+  if (reply.sent) return;
+  const user = request.authUser;
+  if (!user || !user.isAdmin) {
+    reply.status(403).send({ error: "Forbidden" });
+  }
+}
+
 function setAuthCookie(
   reply: FastifyReply,
   token: string,
@@ -1997,6 +2016,7 @@ async function persistRoundResults(
           correctAnimeId: round.correctAnimeId,
           isCorrect: answer.isCorrect,
           elapsedMs: answer.elapsedMs,
+          gameMode: runtime.gameMode,
         },
       })
     );
@@ -3200,6 +3220,343 @@ async function bootstrap(): Promise<void> {
     };
     reply.send({ session });
   });
+
+  app.get(
+    "/api/admin/stats",
+    { preHandler: requireAdmin },
+    async (_request: AuthRequest, reply: FastifyReply) => {
+      const now = Date.now();
+      const day = 24 * 60 * 60 * 1000;
+      const last7d = new Date(now - 7 * day);
+      const prev7d = new Date(now - 14 * day);
+      const last14dStart = new Date(now - 14 * day);
+      // Округляем «сегодня 00:00 локально», но БД хранит UTC — берём UTC-сутки.
+      const todayUtcMidnight = new Date(
+        Date.UTC(
+          new Date(now).getUTCFullYear(),
+          new Date(now).getUTCMonth(),
+          new Date(now).getUTCDate()
+        )
+      );
+
+      const [
+        userTotal,
+        userVerified,
+        userGuests,
+        userNewLast7d,
+        userNewPrev7d,
+        gamesTotal,
+        gamesLast7d,
+        roundsTotal,
+        correctTotal,
+        answersFrame,
+        answersOpening,
+        answersCharacter,
+        answersUnknownMode,
+        roomsLobby,
+        roomsPlaying,
+        roomsFinished,
+        roomsLast7d,
+        roomsPrev7d,
+        rawDailyAnswers,
+        rawDailyUsers,
+        topPlayersRaw,
+        recentGamesRaw,
+        activeRoomsRaw,
+      ] = await Promise.all([
+        prisma.user.count(),
+        prisma.user.count({ where: { emailVerified: true } }),
+        prisma.user.count({ where: { isGuest: true } }),
+        prisma.user.count({ where: { createdAt: { gte: last7d } } }),
+        prisma.user.count({
+          where: { createdAt: { gte: prev7d, lt: last7d } },
+        }),
+        prisma.gameHistory.count(),
+        prisma.gameHistory.count({ where: { createdAt: { gte: last7d } } }),
+        prisma.gameAnswer.count(),
+        prisma.gameAnswer.count({ where: { isCorrect: true } }),
+        prisma.gameAnswer.count({ where: { gameMode: "frame" } }),
+        prisma.gameAnswer.count({ where: { gameMode: "opening" } }),
+        prisma.gameAnswer.count({ where: { gameMode: "character" } }),
+        prisma.gameAnswer.count({ where: { gameMode: null } }),
+        prisma.room.count({ where: { status: RoomStatus.LOBBY } }),
+        prisma.room.count({ where: { status: RoomStatus.PLAYING } }),
+        prisma.room.count({ where: { status: RoomStatus.FINISHED } }),
+        prisma.room.count({ where: { createdAt: { gte: last7d } } }),
+        prisma.room.count({
+          where: { createdAt: { gte: prev7d, lt: last7d } },
+        }),
+        // Сырые createdAt за 14д — потом сгруппируем по UTC-датам в JS.
+        prisma.gameAnswer.findMany({
+          where: { createdAt: { gte: last14dStart } },
+          select: { createdAt: true },
+        }),
+        prisma.user.findMany({
+          where: { createdAt: { gte: last14dStart } },
+          select: { createdAt: true },
+        }),
+        // Топ-игроки: по RoomMember агрегируем (score / correct / answered).
+        prisma.roomMember.groupBy({
+          by: ["userId"],
+          _sum: { score: true, correct: true, answered: true },
+          orderBy: { _sum: { score: "desc" } },
+          take: 10,
+        }),
+        prisma.gameHistory.findMany({
+          orderBy: { finishedAt: "desc" },
+          take: 10,
+          select: {
+            id: true,
+            roomId: true,
+            finishedAt: true,
+            roundsPlayed: true,
+          },
+        }),
+        prisma.room.findMany({
+          where: { status: { in: [RoomStatus.LOBBY, RoomStatus.PLAYING] } },
+          orderBy: { updatedAt: "desc" },
+          take: 20,
+          select: {
+            id: true,
+            ownerId: true,
+            status: true,
+            selectedAnimeIds: true,
+            createdAt: true,
+            updatedAt: true,
+            owner: { select: { nickname: true, avatarId: true } },
+            memberships: { select: { userId: true } },
+          },
+        }),
+      ]);
+
+      // Гидрируем имена топ-игроков отдельным запросом.
+      const topUserIds = topPlayersRaw.map((p) => p.userId);
+      const topUserInfo = topUserIds.length
+        ? await prisma.user.findMany({
+            where: { id: { in: topUserIds } },
+            select: { id: true, nickname: true, avatarId: true, isGuest: true },
+          })
+        : [];
+      const topUserMap = new Map(topUserInfo.map((u) => [u.id, u]));
+      const topPlayers = topPlayersRaw.map((p) => {
+        const info = topUserMap.get(p.userId);
+        const score = p._sum.score ?? 0;
+        const answered = p._sum.answered ?? 0;
+        const correct = p._sum.correct ?? 0;
+        return {
+          userId: p.userId,
+          nickname: info?.nickname ?? "?",
+          avatarId: info?.avatarId ?? "avatar-01",
+          isGuest: info?.isGuest ?? false,
+          score,
+          answered,
+          correct,
+          accuracyPercent:
+            answered > 0 ? Math.round((correct / answered) * 1000) / 10 : 0,
+        };
+      });
+
+      // Активные комнаты — count участников и читаем gameMode из настроек.
+      const activeRooms = activeRoomsRaw.map((room) => {
+        const settings = parseRoomGameplaySettings(room.selectedAnimeIds);
+        return {
+          id: room.id,
+          ownerNickname: room.owner?.nickname ?? "?",
+          ownerAvatarId: room.owner?.avatarId ?? "avatar-01",
+          status: room.status === RoomStatus.PLAYING ? "playing" : "lobby",
+          gameMode: settings.gameMode,
+          playerCount: room.memberships.length,
+          createdAt: room.createdAt.getTime(),
+          updatedAt: room.updatedAt.getTime(),
+        };
+      });
+
+      // Последние партии — нужны owner/mode/players. Делаем lookup по roomId.
+      const recentRoomIds = recentGamesRaw.map((g) => g.roomId);
+      const recentRooms = recentRoomIds.length
+        ? await prisma.room.findMany({
+            where: { id: { in: recentRoomIds } },
+            select: {
+              id: true,
+              selectedAnimeIds: true,
+              owner: { select: { nickname: true, avatarId: true } },
+              memberships: { select: { userId: true } },
+            },
+          })
+        : [];
+      const recentRoomMap = new Map(recentRooms.map((r) => [r.id, r]));
+      const recentGames = recentGamesRaw.map((g) => {
+        const room = recentRoomMap.get(g.roomId);
+        const settings = room ? parseRoomGameplaySettings(room.selectedAnimeIds) : null;
+        return {
+          id: g.id,
+          roomId: g.roomId,
+          finishedAt: g.finishedAt.getTime(),
+          roundsPlayed: g.roundsPlayed,
+          gameMode: settings?.gameMode ?? null,
+          ownerNickname: room?.owner?.nickname ?? null,
+          ownerAvatarId: room?.owner?.avatarId ?? null,
+          playerCount: room?.memberships.length ?? 0,
+        };
+      });
+
+      // Daily activity за 14 дней (UTC-сутки).
+      const days: string[] = [];
+      for (let i = 13; i >= 0; i -= 1) {
+        const d = new Date(todayUtcMidnight.getTime() - i * day);
+        days.push(d.toISOString().slice(0, 10));
+      }
+      const answersByDay = new Map<string, number>(days.map((d) => [d, 0]));
+      const usersByDay = new Map<string, number>(days.map((d) => [d, 0]));
+      for (const a of rawDailyAnswers) {
+        const key = a.createdAt.toISOString().slice(0, 10);
+        if (answersByDay.has(key)) {
+          answersByDay.set(key, (answersByDay.get(key) ?? 0) + 1);
+        }
+      }
+      for (const u of rawDailyUsers) {
+        const key = u.createdAt.toISOString().slice(0, 10);
+        if (usersByDay.has(key)) {
+          usersByDay.set(key, (usersByDay.get(key) ?? 0) + 1);
+        }
+      }
+      const dailyActivity = days.map((date) => ({
+        date,
+        answers: answersByDay.get(date) ?? 0,
+        newUsers: usersByDay.get(date) ?? 0,
+      }));
+
+      // Размеры файлов/папок.
+      async function safeStat(path: string): Promise<number> {
+        try {
+          return (await stat(path)).size;
+        } catch {
+          return 0;
+        }
+      }
+      async function dirSize(path: string): Promise<number> {
+        try {
+          // du -sb — самый быстрый и точный путь.
+          const { execFileSync } = await import("node:child_process");
+          const out = execFileSync("du", ["-sb", path], {
+            encoding: "utf8",
+            timeout: 5000,
+          });
+          return Number(out.split(/\s+/)[0]) || 0;
+        } catch {
+          return 0;
+        }
+      }
+      const dbPath = resolve(process.cwd(), "prisma", "dev.db");
+      const [
+        dbSize,
+        dbWalSize,
+        dbShmSize,
+        framesSize,
+        openingsSize,
+        charactersSize,
+      ] = await Promise.all([
+        safeStat(dbPath),
+        safeStat(dbPath + "-wal"),
+        safeStat(dbPath + "-shm"),
+        dirSize(FRAME_FILES_ROOT),
+        dirSize(OPENING_FILES_ROOT),
+        dirSize(CHARACTER_FILES_ROOT),
+      ]);
+
+      // Свободное место на разделе с БД.
+      let diskFree = 0;
+      let diskTotal = 0;
+      try {
+        const fs = await statfs(dbPath);
+        diskFree = Number(fs.bavail) * Number(fs.bsize);
+        diskTotal = Number(fs.blocks) * Number(fs.bsize);
+      } catch {
+        // ignore
+      }
+
+      // Сокеты: счётчик всех активных подключений.
+      let socketCount = 0;
+      for (const sockets of onlineSockets.values()) socketCount += sockets.size;
+
+      const accuracyPercent =
+        roundsTotal > 0 ? Math.round((correctTotal / roundsTotal) * 1000) / 10 : 0;
+
+      reply.send({
+        serverNow: now,
+        users: {
+          total: userTotal,
+          verified: userVerified,
+          guests: userGuests,
+          online: onlineSockets.size,
+          newLast7d: userNewLast7d,
+          newPrev7d: userNewPrev7d,
+        },
+        games: {
+          totalGames: gamesTotal,
+          totalGamesLast7d: gamesLast7d,
+          totalAnswers: roundsTotal,
+          totalCorrect: correctTotal,
+          accuracyPercent,
+          byMode: {
+            frame: answersFrame,
+            opening: answersOpening,
+            character: answersCharacter,
+            unknown: answersUnknownMode,
+          },
+        },
+        rooms: {
+          lobby: roomsLobby,
+          playing: roomsPlaying,
+          finished: roomsFinished,
+          activeRuntime: runtimeGames.size,
+          createdLast7d: roomsLast7d,
+          createdPrev7d: roomsPrev7d,
+          active: activeRooms,
+        },
+        topPlayers,
+        recentGames,
+        dailyActivity,
+        sockets: {
+          uniqueUsers: onlineSockets.size,
+          connections: socketCount,
+        },
+        system: {
+          uptimeSec: Math.round(process.uptime()),
+          nodeVersion: process.version,
+          memoryRssBytes: process.memoryUsage().rss,
+          loadAvg: os.loadavg(),
+          cpus: os.cpus().length,
+        },
+        storage: {
+          dbBytes: dbSize,
+          dbWalBytes: dbWalSize,
+          dbShmBytes: dbShmSize,
+          framesBytes: framesSize,
+          openingsBytes: openingsSize,
+          charactersBytes: charactersSize,
+          diskFreeBytes: diskFree,
+          diskTotalBytes: diskTotal,
+        },
+        datasets: {
+          frame: {
+            anime: dataset.anime.length,
+            questions: publicDatasetQuestions.length,
+            etag: cachedDatasetResponse?.etag ?? null,
+          },
+          opening: {
+            anime: openingDataset.anime.length,
+            questions: openingDataset.questions.length,
+          },
+          character: {
+            anime: characterDataset.anime.length,
+            questions: publicCharacterQuestions.length,
+            etag: cachedCharacterDatasetResponse?.etag ?? null,
+          },
+        },
+      });
+    }
+  );
 
   app.post(
     "/api/auth/profile/avatar",

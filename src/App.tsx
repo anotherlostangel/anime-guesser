@@ -12,6 +12,7 @@ const Multiplayer = lazy(() => import("./components/Multiplayer"));
 const TierList = lazy(() => import("./components/TierList"));
 const OpeningMode = lazy(() => import("./components/OpeningMode"));
 const CharacterMode = lazy(() => import("./components/CharacterMode"));
+const AdminPanel = lazy(() => import("./components/AdminPanel"));
 import { logoutSession, restoreAuthSession, type AuthSession, type AuthUser } from "./lib/auth";
 import { loadDataset, loadOpeningDataset, type Anime, type Dataset } from "./lib/data";
 import {
@@ -378,7 +379,11 @@ export default function App() {
             </div>
           </div>
           <div className="account__actions">
-            <ProfileMenu user={authSession.user} onUpdated={handleUserUpdated} />
+            <ProfileMenu
+              user={authSession.user}
+              onUpdated={handleUserUpdated}
+              onOpenAdmin={() => navigate("/admin")}
+            />
             <button type="button" className="btn" onClick={handleLogout}>
               {common.logout}
             </button>
@@ -514,6 +519,12 @@ export default function App() {
       {routePath === "/tier-list" && (
         <Suspense fallback={lazyFallback}>
           <TierList />
+        </Suspense>
+      )}
+
+      {routePath === "/admin" && (
+        <Suspense fallback={lazyFallback}>
+          <AdminPanel onBack={() => navigate("/")} />
         </Suspense>
       )}
     </div>
