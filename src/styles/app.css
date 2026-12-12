@@ -2781,8 +2781,10 @@ body {
 }
 
 .tierlist-row__name {
-  min-width: 0;
-  width: 180px;
+  min-width: 180px;
+  max-width: 100%;
+  field-sizing: content;
+  flex: 0 1 auto;
   border: 0;
   border-bottom: 2px solid #3a3a3a;
   background: transparent;
@@ -2806,6 +2808,7 @@ body {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-shrink: 0;
 }
 
 .tierlist-icon-btn {
@@ -3122,7 +3125,7 @@ body {
   }
 
   .tierlist-row__name {
-    width: 132px;
+    min-width: 132px;
   }
 
   .tierlist-page .grid-cards[data-size="comfortable"]:not([data-export="true"]) {
